@@ -1,17 +1,19 @@
 {
   "source_version": "0.3.1",
-  "ui_base_commit": "9da560090d5aaf66a08649741944cd9fb915b20e",
-  "captured_at": "2026-09-28T21:25:27.171Z",
+  "ui_base_commit": "124d92d31a36e6085c55d87b2311f87f218669d8",
+  "captured_at": "2026-09-28T21:59:29.763Z",
   "sample_data": true,
   "live_task_run": false,
   "paid_model_calls": 0,
   "viewport": {
-    "width": 1280,
-    "overview_height": 600,
-    "detail_height": 960,
-    "settings_height": 960
+    "width": 1440,
+    "overview_height": 720,
+    "detail_height": 1000,
+    "settings_height": 1000
   },
   "language": "ko",
+  "theme": "dark",
+  "layout": "board",
   "screens": [
     "work-overview.png",
     "work-detail.png",
@@ -19,6 +21,9 @@
   ],
   "checks": [
     "four queued/paused sample Works",
+    "board view selected",
+    "dark media and rendered background verified",
+    "localized UI and sample records",
     "pause/resume changes state",
     "API key blank; no settings saved",
     "no page errors"
