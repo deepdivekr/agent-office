@@ -1,9 +1,16 @@
 Agent Office
-Copyright 2026 SHIPIT LABS
-https://x.com/DeepDive_KR
+Copyright 2026 deepdivekr
 
-This project is licensed under the Apache License, Version 2.0.
-See LICENSE for the full license text.
+This product includes:
+- Pretendard (assets/pretendard.woff2), Copyright (c) 2021 Kil Hyung-jin (https://github.com/orioncactus/pretendard), with Reserved Font Name Pretendard. SIL Open Font License 1.1. See assets/OFL.txt.
+- Nunito (assets/nunito.woff2), Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito). SIL Open Font License 1.1. See assets/OFL.txt.
+- Phosphor Icons 2.1.1 (assets/icons.svg), Copyright (c) 2020-2025 Phosphor Icons. MIT License.
+- Motion patterns in assets/app.css and assets/app.js follow Lucian UX/UI Prompt nos. 096, 098, 328, 459 and 462 (lucianlabs.dev/uxui-prompt), Copyright (c) 2026 Seokwoooo. MIT License.
 
-Third-party dependencies retain their own copyright and license notices.
-See THIRD_PARTY_NOTICES.md for the dependency notice inventory and scope.
+  MIT License (applies to the two items above)
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
