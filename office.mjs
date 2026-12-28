@@ -2,9 +2,11 @@
 // 화면을 연다. 2분마다 이 컴퓨터와 등록한 서버를 읽어 ~/.agent-office/office.db에 적고 http://127.0.0.1:4711 에 보여 준다.
 //   node office.mjs        켜기       node office.mjs stop   끄기
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, watchFile, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { clock, finish, open, pages, report, waiting } from './hub.mjs';
 
@@ -13,14 +15,46 @@ export const id = (m, key) => `${m}:${key}`;
 export const serving = port => fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) }).then(r => +r.headers.get('x-agent-office') || 0, () => 0); // 그 포트에서 화면을 내고 있는 Agent Office의 프로세스 번호
 // 이름만 봐도 사용자가 만든 것이 아닌 작업. 더 넣거나 빼려면 config.json의 hide를 고친다(이름의 앞부분, 윈도우는 일부)
 const NOISE = ['snap', 'cloud-', 'com.apple.', 'com.google.', 'com.adobe.', 'com.microsoft.', 'GoogleUpdate', 'GoogleSystem', 'MicrosoftEdge', 'OneDrive', 'Adobe', 'NVIDIA', 'NvTm', 'User_Feed', 'npcap'];
-export function load() {
-  const c = existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf8')) : {};
-  return { port: 4711, owner: '', buttons: false, hide: NOISE, machines: [{ id: 'here', name: '내 컴퓨터' }], cards: [], hidden: [], ...c };
+// 읽은 원본을 설정과 따로 보관한다. 파일이 없었던 경우(null)도 하나의 버전이다.
+const originals = new WeakMap();
+function readConfig() {
+  try { return readFileSync(FILE); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
 }
+export function load() {
+  const raw = readConfig(), c = raw === null ? {} : JSON.parse(raw);
+  const cfg = { port: 4711, owner: '', buttons: false, hide: [...NOISE], machines: [{ id: 'here', name: '내 컴퓨터' }], cards: [], hidden: [], ...c };
+  originals.set(cfg, raw);
+  return cfg;
+}
+function replace(path, data) {
+  const tmp = path + '.' + randomUUID() + '.tmp', fd = openSync(tmp, 'wx', 0o600);
+  try {
+    try { writeFileSync(fd, data); fsyncSync(fd); }
+    finally { closeSync(fd); }
+    renameSync(tmp, path);
+  } catch (e) { rmSync(tmp, { force: true }); throw e; }
+}
+export class ConfigConflict extends Error {}
 export function save(cfg) {
+  if (!originals.has(cfg)) throw new ConfigConflict('설정을 다시 읽어야 합니다.');
+  const before = originals.get(cfg), next = Buffer.from(JSON.stringify(cfg, null, 2) + '\n');
   mkdirSync(HOME, { recursive: true, mode: 0o700 });
-  if (existsSync(FILE)) writeFileSync(FILE + '.bak', readFileSync(FILE), { mode: 0o600 });
-  writeFileSync(FILE + '.tmp', JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 }); renameSync(FILE + '.tmp', FILE);
+  // 탐색·SSH가 끝난 뒤 비교부터 교체까지만 잠근다. office.db와 별개이며 프로세스가 죽어도 잠금은 풀린다.
+  const lock = new DatabaseSync(join(HOME, 'config.lock.db'));
+  try {
+    try { lock.exec('PRAGMA busy_timeout=3000; BEGIN IMMEDIATE'); }
+    catch (e) {
+      if (e.errcode === 5) throw new ConfigConflict('다른 프로세스가 설정을 저장 중입니다.'); // SQLITE_BUSY
+      throw e;
+    }
+    const current = readConfig();
+    if (before === null ? current !== null : !current?.equals(before))
+      throw new ConfigConflict('설정을 읽은 뒤 다른 곳에서 변경했습니다.');
+    if (current !== null) replace(FILE + '.bak', current);
+    replace(FILE, next);
+    originals.set(cfg, next);
+  } finally { lock.close(); }
 }
 export const tiles = cfg => cfg.cards.map(({ jobs, ...c }) => ({ ...c, of: jobs.map(j => id(j.machine, j.key)) }));
 const mine = (l, m) => l.filter(j => j.machine === m.id);

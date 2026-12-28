@@ -11,7 +11,7 @@ import { CARD_KEYS, COLORS, FEED_KEYS, ICONS, JOB_KEYS, NUM_KEYS, RULE_KEYS, che
 import { clock, direct, open, rows } from './hub.mjs';
 import { ago, missing } from './state.mjs';
 import { CATS } from './page.mjs';
-import { DB, HOME, load, save, serving, work } from './office.mjs';
+import { ConfigConflict, DB, HOME, load, save, serving, work } from './office.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version, S = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false }), T = (description, more = {}) => ({ type: 'string', description, ...more });
 const short = j => createHash('sha1').update(`${j.machine}\n${j.source}\n${j.key}`).digest('hex').slice(0, 8), same = (a, b) => a.machine === b.machine && a.source === b.source && a.key === b.key;
@@ -126,7 +126,12 @@ async function handle({ id, method, params = {} }) {
   if (method !== 'tools/call') return send({ id, error: { code: -32601, message: `없는 메서드: ${method}` } });
   const run = Object.hasOwn(RUN, params.name) && RUN[params.name]; if (!run) return send({ id, error: { code: -32602, message: `없는 도구: ${params.name}` } });
   try { const r = await run(params.arguments ?? {}); send({ id, result: { content: [{ type: 'text', text: typeof r === 'string' ? r : JSON.stringify(r, null, 1) }], ...(r.saved === false ? { isError: true } : {}) } }); }
-  catch (e) { send({ id, result: { isError: true, content: [{ type: 'text', text: mask(e.message) }] } }); }
+  catch (e) {
+    const text = e instanceof ConfigConflict
+      ? JSON.stringify({ saved: false, code: 'CONFIG_CONFLICT', fix: [e.message + ' 저장하지 않았습니다. scan으로 최신 상태를 확인한 뒤 필요한 변경만 다시 요청하세요.'], hint: [] })
+      : mask(e.message);
+    send({ id, result: { isError: true, content: [{ type: 'text', text }] } });
+  }
 }
-let line = Promise.resolve(); // 차례대로 하나씩: 저장이 겹치지 않게
+let line = Promise.resolve(); // 이 프로세스 안의 요청 순서만 보장한다. 프로세스 간 충돌은 save에서 검사한다.
 createInterface({ input: process.stdin }).on('line', l => { let m; try { m = JSON.parse(l); } catch { return send({ id: null, error: { code: -32700, message: 'JSON이 아닙니다' } }); } line = line.then(() => handle(m)).catch(e => console.error(e)); }).on('close', () => line.then(() => process.exit()));
