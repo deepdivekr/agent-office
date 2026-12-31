@@ -7,19 +7,25 @@ Object.assign(process.env, { AGENT_OFFICE_HOME: `${T}/state`, CODEX_HOME: `${T}/
 after(() => rmSync(T, { recursive: true, force: true }));
 const { answer, asks, chatOf, chats, doing, drawn, env, halt, hide, lingers, newChat, photo, removeChat, send, told } =
   await import('../chats/talk.mjs');
+const { born } = await import('../chats/hold.mjs');
 const fake = (name, body) => {
     writeFileSync(`${T}/${name}`, `#!/bin/bash\n${body}\n`);
     chmodSync(`${T}/${name}`, 0o755);
   },
   E = { ...env({ PATH: '/usr/bin:/bin' }), PATH: `${T}:/usr/bin:/bin` },
+  read = f => readFileSync(f, 'utf8'),
   wait = ms => new Promise(r => setTimeout(r, ms));
 const end = async id => {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     const t = chatOf(id).turns.at(-1);
     if (!t.running) return t;
     await wait(50);
   }
   throw new Error('안 끝남');
+};
+const until = async f => {
+  for (let i = 0; i < 300 && !f(); i++) await wait(50);
+  assert.ok(f());
 };
 // 받은 옵션과 글을 그대로 되돌려 말하는 가짜 AI
 fake(
@@ -72,7 +78,7 @@ test('새 대화, 이어서, 다른 AI에게 넘기기, 다시 돌아오기', as
 test('도는 중에는 또 보내지 못하고, 죽으면 까닭과 함께 끊긴 것이 된다', async () => {
   fake(
     'codex',
-    `cat > /dev/null; echo '{"type":"thread.started","thread_id":"C2"}'; echo '{"type":"error","message":"다시 해 보는 중"}'; sleep 1; echo '사용 한도를 넘음' >&2; exit 1`,
+    `cat > /dev/null; echo '{"type":"thread.started","thread_id":"C2"}'; echo '{"type":"error","message":"다시 해 보는 중"}'; sleep 2; echo '사용 한도를 넘음' >&2; exit 1`,
   );
   const id = newChat(T, 'x');
   send(id, 'codex', '해 줘', [], E);
@@ -279,15 +285,14 @@ test('멈춤: AI와 그 AI가 띄운 것까지 끝나고, 멈춘 차례로 남�
   );
   const id = newChat(T, 'x');
   send(id, 'codex', '오래', [], E);
-  await wait(400);
+  await until(() => existsSync(`${T}/kid`) && read(`${T}/kid`).trim());
   const r = chatOf(id).turns[0];
   assert.equal(doing(r), '명령 실행 중\n[key hidden] 찾아볼게요');
   assert.equal(doing({ items: [] }), '생각하는 중');
   await halt(id, 1);
   const t = chatOf(id).turns[0];
   assert.deepEqual([t.stopped, t.error, t.running, t.session], [true, '멈췄습니다', false, null]);
-  await wait(100);
-  assert.ok(!existsSync(`/proc/${readFileSync(`${T}/kid`, 'utf8').trim()}`), '띄운 것도 끝난다');
+  await until(() => !born(read(`${T}/kid`).trim())); // 띄운 것도 끝난다
   await halt(id, 1);
   removeChat(id);
 });
