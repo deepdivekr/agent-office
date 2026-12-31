@@ -248,12 +248,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await wait(300);
       c = chatOf(id);
       t = c.turns.at(-1);
+      const seen = new Set(t.pending?.map(x => x.rid)); // tend가 본 것만 기다린다. 그사이 온 물음은 다음 바퀴에 tend부터 거친다
       tend(id, t);
       if (t.running) tell(doing(t));
       if (
         chatOf(id)
           .turns.at(-1)
-          .pending?.some(x => x.tool === QUIZ || need({ tool_name: x.tool, tool_input: x.input }, hide).ok)
+          .pending?.some(x => seen.has(x.rid) && (x.tool === QUIZ || need({ tool_name: x.tool, tool_input: x.input }, hide).ok))
       )
         return (t.wait = true);
     } while (!t.done && !t.error && Date.now() < until);
