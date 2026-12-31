@@ -241,129 +241,184 @@ test('화면의 문: 이 컴퓨터에서만, 다른 사이트는 못 누른다. 
     s.close();
   }
 });
-test('MCP: 지어낸 crontab에서 찾아 저장하고, 화면에 나온다', { skip: process.platform !== 'linux' }, async () => {
-  const d = mkdtempSync(join(tmpdir(), 'ao-')),
-    bin = join(d, 'bin');
-  mkdirSync(bin);
-  const stamp = new Date(Date.now() - 60000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ');
-  writeFileSync(join(d, 'n.log'), `${stamp} start\n${stamp} saved 7 articles\n`);
-  writeFileSync(
-    join(bin, 'crontab'),
-    `#!/bin/sh\necho '0 7 * * * TOKEN=abcd1234 /opt/news.sh >> ${d}/n.log 2>&1'\necho '0 3 * * * /opt/sys.sh'\necho '* * * * * ${d}/quiet.sh'\n`,
-  );
-  chmodSync(join(bin, 'crontab'), 0o755);
-  writeFileSync(join(d, 'quiet.sh'), '# 버튼을 듣는다\nPASSWORD=hunter22\n');
-  writeFileSync(
-    join(bin, 'journalctl'),
-    `#!/bin/sh\necho '{"__REALTIME_TIMESTAMP":"${(Date.now() - 9e6) * 1000}","MESSAGE":"(me) CMD (${d}/quiet.sh)"}'\n`,
-  );
-  chmodSync(join(bin, 'journalctl'), 0o755);
-  mkdirSync(join(d, 'home'));
-  writeFileSync(join(d, 'home/config.json'), JSON.stringify({ port: 45872 }));
-  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: d, XDG_RUNTIME_DIR: d, AGENT_OFFICE_HOME: join(d, 'home') };
-  const p = spawn(process.execPath, ['--no-warnings', join(root, 'mcp.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] }),
-    wait = new Map();
-  let buf = '',
-    n = 0;
-  p.stdout.on('data', x => {
-    buf += x;
-    const l = buf.split('\n');
-    buf = l.pop();
-    for (const m of l.map(JSON.parse)) wait.get(m.id)?.(m.result ?? m);
-  });
-  const ask = (method, params) =>
-      new Promise(ok => {
-        wait.set(++n, ok);
-        p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n');
-      }),
-    call = async (name, a = {}) => {
-      const r = await ask('tools/call', { name, arguments: a }),
-        t = r.content[0].text;
-      return t[0] === '{' ? JSON.parse(t) : t;
-    };
-  try {
-    assert.equal((await ask('initialize', { protocolVersion: '2025-06-18' })).serverInfo.name, 'agent-office');
-    assert.ok((await ask('tools/list')).tools.every(t => t.inputSchema.type === 'object'));
-    assert.match(await call('guide'), /종료 코드 0은 증거가 아니다/);
-    const l = (await call('scan')).machines[0].jobs.filter(j => j.found === 'cron');
-    assert.deepEqual(
-      l.map(j => j.name),
-      ['news', 'sys', 'quiet'],
+test(
+  'MCP: 지어낸 crontab에서 찾아 저장하고, 화면에 나온다. 채팅을 켜면 고른 폴더에서 AI에게 말하고 답을 받는다',
+  { skip: process.platform !== 'linux' },
+  async () => {
+    const d = mkdtempSync(join(tmpdir(), 'ao-')),
+      bin = join(d, 'bin');
+    mkdirSync(bin);
+    const stamp = new Date(Date.now() - 60000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ');
+    writeFileSync(join(d, 'n.log'), `${stamp} start\n${stamp} saved 7 articles\n`);
+    writeFileSync(
+      join(bin, 'crontab'),
+      `#!/bin/sh\necho '0 7 * * * TOKEN=abcd1234 /opt/news.sh >> ${d}/n.log 2>&1'\necho '0 3 * * * /opt/sys.sh'\necho '* * * * * ${d}/quiet.sh'\n`,
     );
-    assert.ok(!JSON.stringify(l).includes('abcd1234'));
-    const [a, b, q] = l.map(j => j.id);
-    const ql = await call('look', { id: q });
-    assert.match(ql.script.text, /버튼을 듣는다/);
-    assert.ok(!ql.script.text.includes('hunter22'));
-    const look = await call('look', { id: a, ok: 'saved \\d+', say: [['saved (\\d+)', '기사 $1건을 모음']] });
-    assert.equal(look.ok.lines, 1);
-    assert.deepEqual(look.say, ['기사 7건을 모음']);
-    const card = {
-      id: 'news',
-      name: '뉴스',
-      what: '아침 기사를 모음',
-      cat: 'news',
-      icon: 'newspaper',
-      jobs: [{ id: a, name: '기사 모음', ok: 'saved \\d+', say: [['saved (\\d+)', '기사 $1건을 모음']] }],
+    chmodSync(join(bin, 'crontab'), 0o755);
+    writeFileSync(join(d, 'quiet.sh'), '# 버튼을 듣는다\nPASSWORD=hunter22\n');
+    writeFileSync(
+      join(bin, 'journalctl'),
+      `#!/bin/sh\necho '{"__REALTIME_TIMESTAMP":"${(Date.now() - 9e6) * 1000}","MESSAGE":"(me) CMD (${d}/quiet.sh)"}'\n`,
+    );
+    chmodSync(join(bin, 'journalctl'), 0o755);
+    mkdirSync(join(d, 'home'));
+    writeFileSync(join(d, 'home/config.json'), JSON.stringify({ port: 45872 }));
+    const env = {
+      ...process.env,
+      PATH: `${bin}:/usr/bin:/bin`,
+      HOME: d,
+      XDG_RUNTIME_DIR: d,
+      CODEX_HOME: join(d, '.codex'),
+      AGENT_OFFICE_HOME: join(d, 'home'),
     };
-    assert.equal((await call('save', { cards: [{ ...card, name: 'news.sh' }] })).saved, false);
-    assert.ok(!JSON.parse(readFileSync(join(d, 'home/config.json'))).cards);
-    const mark = join(d, 'ran'),
-      cmd = ['touch', mark]; // 명령을 돌리는 규칙은 MCP로 들어오지 못한다
-    for (const bad of [
-      { state: cmd },
-      { gauge: { run: cmd, items: [] } },
-      { daily: cmd },
-      { actions: [{ id: 'a', label: 'a', fields: [], steps: [cmd] }] },
-      { sqlite: '/x.db', query: 'select 1' },
-      { feed: { sqlite: '/x.db', query: 'select 1' } },
-      { feed: { files: d, match: 'x', pics: { dir: d, each: '(?<id>x)' } } },
-    ]) {
-      const r = await call('save', { cards: [{ ...card, jobs: [{ ...card.jobs[0], ...bad }] }] });
-      assert.equal(r.saved, false, JSON.stringify(bad));
-      assert.match(r.fix.join(), /넣을 수 없는 항목/);
-    }
-    assert.equal((await call('save', { cards: [{ ...card, aux: ['x'] }] })).saved, false);
-    assert.ok(!JSON.parse(readFileSync(join(d, 'home/config.json'))).cards);
-    assert.match(JSON.stringify(await call('look', { id: a, state: cmd, ok: 'saved' })), /기사|saved/);
-    assert.ok(!existsSync(mark));
-    const s = await call('save', { cards: [card], hide: [b] });
-    assert.equal(s.saved, true);
-    assert.ok(s.left_on.some(x => x.id === q) && !s.left_on.some(x => x.id === b));
-    await call('save', {
-      cards: [
-        {
-          ...card,
-          id: 'quiet',
-          name: '버튼',
-          icon: 'robot',
-          jobs: [{ id: q, name: '버튼 듣기', does: '눌린 버튼을 들음', say: [['x(\\d)', '$1']] }],
-        },
-      ],
+    const p = spawn(process.execPath, ['--no-warnings', join(root, 'mcp.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] }),
+      wait = new Map();
+    let buf = '',
+      n = 0;
+    p.stdout.on('data', x => {
+      buf += x;
+      const l = buf.split('\n');
+      buf = l.pop();
+      for (const m of l.map(JSON.parse)) wait.get(m.id)?.(m.result ?? m);
     });
-    assert.match((await call('scan')).machines[0].jobs.find(j => j.id === q).state, /모름/); // 확인할 규칙이 없으면 경고가 아니라 모름
-    const { url } = await call('open');
-    let html = '';
-    for (let i = 0; i < 40 && !html.includes('기사 7건을 모음'); i++) {
-      await new Promise(r => setTimeout(r, 300));
-      html = await (await fetch(`${url}/?o=news`)).text();
-    }
-    assert.match(html, /뉴스/);
-    assert.match(html, /기사 7건을 모음/);
-    assert.ok(!html.includes('/opt/sys.sh'));
-    assert.ok(!existsSync(mark));
-    assert.ok(!/state|actions|sqlite/.test(readFileSync(join(d, 'home/config.json'), 'utf8')));
-  } finally {
-    p.stdin.end();
+    const ask = (method, params) =>
+        new Promise(ok => {
+          wait.set(++n, ok);
+          p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n');
+        }),
+      call = async (name, a = {}) => {
+        const r = await ask('tools/call', { name, arguments: a }),
+          t = r.content[0].text;
+        return t[0] === '{' ? JSON.parse(t) : t;
+      };
     try {
-      execFileSync(process.execPath, ['--no-warnings', join(root, 'office.mjs'), 'stop'], { env });
-    } catch {
-      /* 안 켜졌으면 */
+      assert.equal((await ask('initialize', { protocolVersion: '2025-06-18' })).serverInfo.name, 'agent-office');
+      assert.ok((await ask('tools/list')).tools.every(t => t.inputSchema.type === 'object'));
+      assert.match(await call('guide'), /종료 코드 0은 증거가 아니다/);
+      const l = (await call('scan')).machines[0].jobs.filter(j => j.found === 'cron');
+      assert.deepEqual(
+        l.map(j => j.name),
+        ['news', 'sys', 'quiet'],
+      );
+      assert.ok(!JSON.stringify(l).includes('abcd1234'));
+      const [a, b, q] = l.map(j => j.id);
+      const ql = await call('look', { id: q });
+      assert.match(ql.script.text, /버튼을 듣는다/);
+      assert.ok(!ql.script.text.includes('hunter22'));
+      const look = await call('look', { id: a, ok: 'saved \\d+', say: [['saved (\\d+)', '기사 $1건을 모음']] });
+      assert.equal(look.ok.lines, 1);
+      assert.deepEqual(look.say, ['기사 7건을 모음']);
+      const card = {
+        id: 'news',
+        name: '뉴스',
+        what: '아침 기사를 모음',
+        cat: 'news',
+        icon: 'newspaper',
+        jobs: [{ id: a, name: '기사 모음', ok: 'saved \\d+', say: [['saved (\\d+)', '기사 $1건을 모음']] }],
+      };
+      assert.equal((await call('save', { cards: [{ ...card, name: 'news.sh' }] })).saved, false);
+      assert.ok(!JSON.parse(readFileSync(join(d, 'home/config.json'))).cards);
+      const mark = join(d, 'ran'),
+        cmd = ['touch', mark]; // 명령을 돌리는 규칙은 MCP로 들어오지 못한다
+      for (const bad of [
+        { state: cmd },
+        { gauge: { run: cmd, items: [] } },
+        { daily: cmd },
+        { actions: [{ id: 'a', label: 'a', fields: [], steps: [cmd] }] },
+        { sqlite: '/x.db', query: 'select 1' },
+        { feed: { sqlite: '/x.db', query: 'select 1' } },
+        { feed: { files: d, match: 'x', pics: { dir: d, each: '(?<id>x)' } } },
+      ]) {
+        const r = await call('save', { cards: [{ ...card, jobs: [{ ...card.jobs[0], ...bad }] }] });
+        assert.equal(r.saved, false, JSON.stringify(bad));
+        assert.match(r.fix.join(), /넣을 수 없는 항목/);
+      }
+      assert.equal((await call('save', { cards: [{ ...card, aux: ['x'] }] })).saved, false);
+      assert.ok(!JSON.parse(readFileSync(join(d, 'home/config.json'))).cards);
+      assert.match(JSON.stringify(await call('look', { id: a, state: cmd, ok: 'saved' })), /기사|saved/);
+      assert.ok(!existsSync(mark));
+      const s = await call('save', { cards: [card], hide: [b] });
+      assert.equal(s.saved, true);
+      assert.ok(s.left_on.some(x => x.id === q) && !s.left_on.some(x => x.id === b));
+      await call('save', {
+        cards: [
+          {
+            ...card,
+            id: 'quiet',
+            name: '버튼',
+            icon: 'robot',
+            jobs: [{ id: q, name: '버튼 듣기', does: '눌린 버튼을 들음', say: [['x(\\d)', '$1']] }],
+          },
+        ],
+      });
+      assert.match((await call('scan')).machines[0].jobs.find(j => j.id === q).state, /모름/); // 확인할 규칙이 없으면 경고가 아니라 모름
+      const { url } = await call('open');
+      let html = '';
+      for (let i = 0; i < 40 && !html.includes('기사 7건을 모음'); i++) {
+        await new Promise(r => setTimeout(r, 300));
+        html = await (await fetch(`${url}/?o=news`)).text();
+      }
+      assert.match(html, /뉴스/);
+      assert.match(html, /기사 7건을 모음/);
+      assert.ok(!html.includes('/opt/sys.sh'));
+      assert.ok(!existsSync(mark));
+      assert.ok(!/state|actions|sqlite/.test(readFileSync(join(d, 'home/config.json'), 'utf8')));
+      // 채팅: 처음에는 없고, 켜면 열쇠가 든 주소로만 열린다. AI 자리에는 받은 말과 일한 폴더를 되돌려 말하는 가짜를 둔다
+      assert.ok(!html.includes('href="/chat"'));
+      const work = mkdtempSync('/var/tmp/ao-roof-');
+      try {
+        mkdirSync(join(d, '.local/bin'), { recursive: true });
+        writeFileSync(
+          join(d, '.local/bin/claude'),
+          `#!/bin/sh\nw=$(cat); echo '{"type":"assistant","session_id":"S1","message":{"content":[{"type":"text","text":"'"$w @ $(pwd)"'"}]}}'; echo '{"type":"result","is_error":false}'\n`,
+          { mode: 0o755 },
+        );
+        writeFileSync(join(d, 'home/hold.off'), ''); // 가짜는 살려 두고 이어 말하는 법을 모른다
+        writeFileSync(join(d, 'home/quota.json'), '{"at":9e9}');
+        assert.match(await call('settings', { chats: true, folders: ['roof'] }), /전체 경로/);
+        assert.match(await call('settings', { groups: [{ name: '가'.repeat(25), folders: [] }] }), /24자까지/);
+        assert.deepEqual((await call('settings', { chats: true, folders: [work] })).ais, ['claude-code']);
+        const { url: door } = await call('open'),
+          base = door.split('/?')[0],
+          key = new URL(door).searchParams.get('key'),
+          head = { cookie: `office-45872=${key}` },
+          chat = async q => (await fetch(`${base}/chat?o=ai-chats${q}`, { headers: head })).text(),
+          name = work.split('/').at(-1);
+        assert.ok(key.length > 30);
+        assert.equal((await fetch(base)).status, 403);
+        let s = '';
+        for (let i = 0; i < 40 && !s.includes(name); i++) {
+          await new Promise(r => setTimeout(r, 300));
+          s = await chat('&c=n1798420000');
+        }
+        assert.match(s, new RegExp(`<option[^>]*>${name}`));
+        const sent = await fetch(`${base}/ask`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { ...head, origin: base, referer: `${base}/chat` },
+          body: new URLSearchParams({ tile: 'ai-chats', chat: 'n1798420000', who: 'claude-code', dir: name, text: '지붕 색은?' }),
+        });
+        assert.equal(sent.status, 303);
+        for (let i = 0; i < 60 && !s.includes(`지붕 색은? @ `); i++) {
+          await new Promise(r => setTimeout(r, 300));
+          s = await chat('&c=n1798420000');
+        }
+        assert.match(s, new RegExp(`지붕 색은\\? @ ${work}`));
+      } finally {
+        rmSync(work, { recursive: true });
+      }
+    } finally {
+      p.stdin.end();
+      try {
+        execFileSync(process.execPath, ['--no-warnings', join(root, 'office.mjs'), 'stop'], { env });
+      } catch {
+        /* 안 켜졌으면 */
+      }
+      await new Promise(r => setTimeout(r, 300));
+      rmSync(d, { recursive: true, force: true });
     }
-    await new Promise(r => setTimeout(r, 300));
-    rmSync(d, { recursive: true, force: true });
-  }
-});
+  },
+);
 test('비밀 검사: 저장소에 개인 정보가 없다', () => {
   if (!existsSync(join(root, '.git'))) return;
   const files = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' })

@@ -1,7 +1,7 @@
 {
   "name": "agent-office",
-  "version": "2.0.0",
-  "description": "반복 작업 목록과 결과 피드. 내 AI가 MCP로 찾아서 정리한다",
+  "version": "2.1.0",
+  "description": "반복 작업 목록과 결과 피드, 내 컴퓨터의 AI와 나누는 대화. 내 AI가 MCP로 찾아서 정리한다",
   "type": "module",
   "license": "Apache-2.0",
   "engines": { "node": ">=22.13" },

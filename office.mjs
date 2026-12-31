@@ -2,17 +2,20 @@
 // 화면을 연다. 2분마다 이 컴퓨터와 등록한 서버를 읽어 ~/.agent-office/office.db에 적고 http://127.0.0.1:4711 에 보여 준다.
 //   node office.mjs        켜기       node office.mjs stop   끄기
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { desk } from './chats/desk.mjs';
 import { clock, finish, open, pages, report, waiting } from './hub.mjs';
 
 export const HOME = process.env.AGENT_OFFICE_HOME || join(homedir(), '.agent-office'),
   FILE = join(HOME, 'config.json'),
   DB = join(HOME, 'office.db'),
   PID = join(HOME, 'office.pid'),
-  STATUS = join(HOME, 'status.json');
+  STATUS = join(HOME, 'status.json'),
+  KEY = join(HOME, 'key');
 export const id = (m, key) => `${m}:${key}`;
 export const serving = port =>
   fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) }).then(
@@ -39,7 +42,19 @@ const NOISE = [
 ];
 export function load() {
   const c = existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf8')) : {};
-  return { port: 4711, owner: '', buttons: false, hide: NOISE, machines: [{ id: 'here', name: '내 컴퓨터' }], cards: [], hidden: [], ...c };
+  return {
+    port: 4711,
+    owner: '',
+    buttons: false,
+    hide: NOISE,
+    machines: [{ id: 'here', name: '내 컴퓨터' }],
+    cards: [],
+    hidden: [],
+    chats: false,
+    folders: [],
+    groups: [],
+    ...c,
+  };
 }
 export function save(cfg) {
   mkdirSync(HOME, { recursive: true, mode: 0o700 });
@@ -47,7 +62,29 @@ export function save(cfg) {
   writeFileSync(FILE + '.tmp', JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
   renameSync(FILE + '.tmp', FILE);
 }
-export const tiles = cfg => cfg.cards.map(({ jobs, ...c }) => ({ ...c, of: jobs.map(j => id(j.machine, j.key)) }));
+// 채팅의 열쇠. 화면이 도는 컴퓨터의 이 사용자만 읽을 수 있는 파일에 둔다
+export function secret() {
+  if (!existsSync(KEY)) {
+    mkdirSync(HOME, { recursive: true, mode: 0o700 });
+    writeFileSync(KEY, randomBytes(24).toString('base64url'), { mode: 0o600, flag: 'wx' });
+  }
+  return readFileSync(KEY, 'utf8').trim();
+}
+export const address = cfg => `http://127.0.0.1:${cfg.port}${cfg.chats ? `/?key=${secret()}` : ''}`;
+const CHATS = {
+  id: 'ai-chats',
+  name: 'AI 대화',
+  what: 'AI와 나누는 대화',
+  cat: 'etc',
+  icon: 'chats-circle',
+  h: '#cf92ff',
+  kind: 'rooms',
+  of: [id('here', 'chats')],
+};
+export const tiles = cfg => [
+  ...cfg.cards.map(({ jobs, ...c }) => ({ ...c, of: jobs.map(j => id(j.machine, j.key)) })),
+  ...(cfg.chats ? [CHATS] : []),
+];
 const mine = (l, m) => l.filter(j => j.machine === m.id);
 const forMachine = (cfg, m) => {
   const l = cfg.cards.flatMap(c => mine(c.jobs, m).map(({ machine, feed, ...j }) => ({ project: c.name, ...j, feed })));
@@ -160,10 +197,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       }
     for (const m of cfg.machines) sync(m);
   };
+  const talks = desk(db, load);
   const server = pages(db, () => tiles(load()), {
     port,
     owner,
+    key: () => (load().chats ? secret() : ''),
     kick: h => {
+      if (h === 'chat') return talks.serve();
       const m = load().machines.find(m => m.id === h);
       if (m) sync(m);
     },
@@ -180,6 +220,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`Agent Office http://127.0.0.1:${port}`);
     all();
     setInterval(all, 120000);
-    watchFile(FILE, { interval: 1500 }, all);
+    const chat = () => talks.tick().catch(e => console.error(`채팅: ${e.message}`));
+    chat();
+    setInterval(chat, 20000);
+    watchFile(FILE, { interval: 1500 }, () => {
+      all();
+      chat();
+    });
   });
 }

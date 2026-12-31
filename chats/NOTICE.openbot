@@ -1,0 +1,9 @@
+OpenBot
+Copyright 2026 Norbert Bodziony
+This product includes software developed by Norbert Bodziony.
+
+https://github.com/NorbertBodziony/openbot (OpenBot 0.1.11, Apache License 2.0; see LICENSE.openbot)
+
+Changes: chats/relay.mjs rewrites the mailbox (deliver once, report interrupted work) from
+src/backend/mailbox-store.ts and the wrapper given to the receiving agent from
+src/backend/agent-service.ts, in JavaScript and Korean, on top of Agent Office's own chat files.

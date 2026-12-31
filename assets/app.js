@@ -17,7 +17,7 @@ let did = '',
   readyAt = -1e9;
 // ── 바뀐 자리만 갈아 끼우기 ──
 function sync(a, b) {
-  if (a.id === 'zoom' || a.isEqualNode(b) || a.matches?.('.nm:focus-within')) return; // 확대·축소와 지금 고치는 이름은 여기서만 안다
+  if (a.id === 'zoom' || a.isEqualNode(b) || a.matches?.('.nm:focus-within') || (a.matches?.('.ph,.mk') && b.matches?.('.ph,.mk'))) return; // 확대·축소, 지금 고치는 이름, 붙인 사진과 표시, 보고 있는 결과물은 여기서만 안다
   if (a.nodeName !== b.nodeName || a.dataset?.k !== b.dataset?.k) return a.replaceWith(document.importNode(b, true));
   if (a.nodeType !== 1) return void (a.data = b.data);
   const keep = ['on', 'hold', 'vt'].filter(c => a.classList.contains(c)),
@@ -53,17 +53,15 @@ async function get(u, o) {
   return [parse(t), r.url];
 }
 function put(d) {
-  if (
-    d.body.dataset.v !== body.dataset.v &&
-    ![...document.querySelectorAll('input[name=text]')].some(i => i.value) &&
-    !$('.nm:focus-within')
-  )
+  if (d.body.dataset.v !== body.dataset.v && ![...document.querySelectorAll('[name=text]')].some(i => i.value) && !$('.nm:focus-within'))
     return location.reload(); // 새 버전이 나왔다. 옛 스타일에 새 내용을 끼우면 화면이 깨진다
   ahead = +d.body.dataset.now - doc0();
   body.dataset.poll = d.body.dataset.poll;
   body.dataset.path = d.body.dataset.path;
+  $('meta[name=theme-color]', document).content = $('meta[name=theme-color]', d).content;
   document.title = d.title;
-  const was = J.clientWidth && look();
+  const was = J.clientWidth && look(),
+    there = marks();
   sync($('main'), $('main', d));
   sync(F.firstElementChild, $('#folder', d).firstElementChild);
   lay(was);
@@ -72,14 +70,23 @@ function put(d) {
     old = $('.toast'),
     n = S.querySelectorAll('.talk .r').length;
   if (t) t.remove();
+  const room = () => $('.talk[data-k]', S),
+    r = room(),
+    k = r?.dataset.k,
+    tall = r?.scrollHeight,
+    low = S.scrollHeight - S.scrollTop - S.clientHeight < 90; // 대화는 맨 아래를 보고 있을 때만 새 글을 따라 내려간다
   if (S.open && T.open && !moving) {
     paint(T);
+    const e = room();
+    if (e?.dataset.k !== k || (e && low && e.scrollHeight !== tall)) end();
     const l = S.querySelectorAll('.talk .r');
-    if (l.length > n) l[l.length - 1].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (!e && l.length > n) l[l.length - 1].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
+  arrive(there);
   if (t && old?.dataset.k !== t.dataset.k) toast(t);
   else if (!t && old?.dataset.k) old.remove();
   dress();
+  dots();
 }
 function paint(T) {
   S.dataset.o = T.dataset.o;
@@ -89,7 +96,10 @@ function paint(T) {
   S.style.translate = y;
   sync(S.firstElementChild, T.firstElementChild);
 }
-const busy = () => air.size || grip || y0 !== null || moving || document.hidden;
+// T3 Code에서 배운 것(MIT, pingdotgg/t3code의 #55396 #60961): 글자를 치는 동안에는 나머지 화면을 다시 그리지 않는다
+let typed = -1e9;
+const typing = () => performance.now() - typed < 700,
+  busy = () => typing() || air.size || grip || y0 !== null || moving || document.hidden;
 async function refresh(u) {
   clearTimeout(timer);
   if (!busy())
@@ -104,7 +114,7 @@ async function refresh(u) {
     }
   if (clock() - readyAt > 120 && !document.hidden) warm();
   clearTimeout(timer);
-  timer = setTimeout(refresh, (+body.dataset.poll || 30) * 1000);
+  timer = setTimeout(refresh, typing() ? 800 : (+body.dataset.poll || 30) * 1000);
 }
 async function warm() {
   readyAt = clock();
@@ -115,12 +125,18 @@ async function warm() {
     /* 없어도 누르면 받아 온다 */
   }
 } // 누르면 바로 열리게 상세를 미리 받아 둔다
-async function send(form, more) {
+async function send(form, more, back) {
+  // back: 보내지 못했을 때 되돌릴 것
   const f = new URLSearchParams(new FormData(form));
   for (const [k, v] of Object.entries(more ?? {})) f.set(k, v);
   try {
-    const [d, u] = await get(form.action, { method: 'POST', body: f });
+    const [d, u] = await get(form.getAttribute('action'), { method: 'POST', body: f });
     did = new URL(u).searchParams.get('did') ?? did;
+    const c = new URL(u).searchParams.get('c') ?? '';
+    if (S.open && c && (c !== seat || new URL(location).searchParams.has('r'))) {
+      history.replaceState(history.state, '', u);
+      seat = c;
+    } // 다른 AI에게 넘기면 새 대화로 옮겨 가고, 결과물을 보다 보냈으면 대화로 돌아온다
     ready.clear();
     readyAt = -1e9;
     if (S.open && !new URL(u).searchParams.has('o')) shut();
@@ -133,6 +149,7 @@ async function send(form, more) {
       form.reset();
       fit($('.nm', form));
     }
+    back?.();
     refresh();
   }
   clearTimeout(timer);
@@ -158,30 +175,35 @@ const say = m => {
 };
 // ── 누른 칸이 그대로 커져 상세가 되고, 닫으면 그 칸으로 돌아간다. 지원하지 않는 브라우저에서는 그냥 떠오른다 ──
 const VT = document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches;
-let from = null;
+let from = null,
+  seat = new URL(location).searchParams.get('c') ?? '';
 const tile = id =>
   [...document.querySelectorAll(`#folder[open] [data-open="${CSS.escape(id ?? '')}"],main [data-open="${CSS.escape(id ?? '')}"]`)]
     .map(b => b.closest('.b') ?? b.closest('.w'))
-    .find(e => e?.offsetWidth) ?? (J.offsetWidth ? $('.fold .w', J) : null);
+    .find(e => e?.offsetWidth) ??
+  (J.offsetWidth
+    ? $('.fold .w', J)
+    : seat && [...document.querySelectorAll(`#chats a[href*="c=${CSS.escape(seat)}"]`)].find(e => e.offsetWidth)) ??
+  null; // seat: 채팅에서 열어 둔 대화. 그 줄이 커져 대화가 된다
 const name = (e, n) => {
   if (e) e.style.viewTransitionName = n;
 };
 let moving = null,
   queue = Promise.resolve();
 const next = f => (queue = queue.then(f).catch(e => console.error(e))); // 빠르게 눌러도 하나씩 차례로
-function morph(a, b, act, twin = () => []) {
+function morph(a, b, act, twin = () => [], as = 'card') {
   // twin: 함께 옮겨 갈 작은 것들(폴더의 아이콘). 부를 때마다 지금 보이는 것을 준다
   if (!VT || !a) return act();
   moving?.skipTransition();
   document.querySelectorAll('[style*="view-transition-name"]').forEach(e => name(e, ''));
-  name(a, 'card');
+  name(a, as);
   const few = () => twin().forEach((e, i) => name(e, 'm' + i));
   few();
   const t = (moving = document.startViewTransition(() => {
     name(a, '');
     twin().forEach(e => name(e, ''));
     act();
-    name(b(), 'card');
+    name(b(), as);
     few();
   }));
   t.ready.catch(() => {});
@@ -196,9 +218,11 @@ function morph(a, b, act, twin = () => []) {
     });
   return t.updateCallbackDone;
 }
+const tiny = id => document.documentElement.toggleAttribute('data-tiny', !!tile(id)?.matches('.b')); // 아이콘만 한 칸은 화면만 하게 늘리지 않는다
 const hide = () =>
   next(() => {
-    if (S.open)
+    if (S.open) {
+      tiny(from);
       return morph(
         S,
         () => tile(from),
@@ -207,13 +231,16 @@ const hide = () =>
           S.close();
           if (t) body.append(t);
         },
+        () => icon(from),
       );
+    }
   });
 const show = T =>
   next(() => {
     const id = (from = T.dataset.o);
-    S.classList.toggle('vt', !!VT);
+    S.classList.toggle('vt', !!VT && !!tile(id));
     if (S.open) return paint(T);
+    tiny(id);
     return morph(
       tile(id),
       () => S,
@@ -222,34 +249,58 @@ const show = T =>
         paint(T);
         lift();
       },
+      () => icon(id),
     );
   });
+const end = () => {
+  const t = $('.talk[data-k]', S),
+    p = t && !$('.want', t) && [...t.children].findLast(e => e.matches('p'));
+  S.scrollTop =
+    !t || $('.mk', t) ? 0 : p ? S.scrollTop + p.getBoundingClientRect().top - S.getBoundingClientRect().top - 84 : S.scrollHeight;
+}; // 대화는 마지막으로 한 말부터, 허락할 일이 있으면 그 버튼이 보이게
 function lift() {
   S.removeAttribute('open');
   S.showModal();
-  S.scrollTop = 0;
+  end();
   S.style.translate = '';
   const t = $('.talk', S);
   if (t) t.scrollTop = t.lastElementChild?.previousElementSibling?.offsetTop ?? 0;
   dress();
 }
+// 대화는 미리 받아 둔 것이 없다. 받아 오는 동안 서버가 실어 둔 빈 틀(#sk)에 누른 줄의 이름만 옮겨 적어 먼저 띄운다
+function bones(u, id) {
+  const c = new URL(u, location).searchParams,
+    k = c.get('c'),
+    t = $('#sk', document)?.content.firstElementChild;
+  if (!t || t.dataset.o !== id || !k || c.has('r') || $('.ask[data-k]', S)?.dataset.k === 's:' + k) return null; // 보고 있던 대화 안에서 옮겨 갈 때는 그대로 둔다
+  const row = [...document.querySelectorAll('#chats a[href]')].find(a => new URL(a.href).searchParams.get('c') === k),
+    T = t.cloneNode(true);
+  const h = $('h2', T),
+    b = row && $('b', row);
+  if (b) h.innerHTML = b.innerHTML;
+  else h.textContent = row?.textContent.trim() || row?.getAttribute('aria-label') || '';
+  return T;
+}
 async function open(u, id) {
   // 미리 받아 둔 것이 있으면 바로 열고, 새것은 열린 뒤에 갈아 끼운다
-  const T = ready.get(id);
-  if (T && !S.open) show(T);
+  const sk = ready.get(id) ? null : bones(u, id),
+    T = ready.get(id) ?? sk;
+  seat = new URL(u, location).searchParams.get('c') ?? '';
+  if (T && (sk || !S.open)) show(T);
   try {
-    const [d] = await get(u);
+    const [d] = await get(u),
+      N = $('#sheet', d);
     await queue;
     await moving?.finished.catch(() => {});
-    if (at() !== id) return;
-    const N = $('#sheet', d);
+    if (new URL(u, location).href !== location.href) return; // 그사이 다른 데로 갔으면 늦게 온 답은 버린다
     if (S.open || !N.open) put(d);
     else {
       show(N);
       put(d);
     }
   } catch (e) {
-    if (!T) location.href = u;
+    if (!T || sk)
+      location.href = u; // 빈 틀만 띄워 둔 채로 남기지 않는다
     else say(e.message);
   }
 }
@@ -301,12 +352,13 @@ const shut = () => {
   }
 };
 function tab(path) {
-  const k = +(path === '/jobs');
+  const k = ['/', '/jobs', '/chat'].indexOf(path);
   if (path !== base()) history.pushState(null, '', path);
   $('.seg').dataset.at = k;
-  [0, 1].forEach(n => $('#t' + n).setAttribute('aria-selected', n === k));
-  $('#today').hidden = k === 1;
-  J.hidden = k === 0;
+  [$('#today'), J, $('#chats')].forEach((e, n) => {
+    e.hidden = n !== k;
+    $('#t' + n).setAttribute('aria-selected', n === k);
+  });
   body.dataset.path = path;
   scrollTo(0, 0);
   lay();
@@ -314,6 +366,7 @@ function tab(path) {
   refresh();
 }
 addEventListener('popstate', () => {
+  E.close();
   const id = at();
   if (id) return open(location.href, id);
   if (S.open) hide();
@@ -326,6 +379,15 @@ addEventListener('popstate', () => {
 addEventListener('click', e => {
   if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
   if (pinched()) return e.preventDefault();
+  if (E.open) {
+    e.preventDefault();
+    return void unsee();
+  }
+  const shot = e.target.closest('.shots a:not(.cm,.pg)');
+  if (shot) {
+    e.preventDefault();
+    return void see(shot);
+  }
   const z = e.target.closest('[data-z]');
   if (z) return void zoom(gi + +z.dataset.z);
   const a = e.target.closest('a[href]'),
@@ -346,6 +408,13 @@ addEventListener('click', e => {
   }
   if (!isl) fold(false);
 });
+const ime = e => e.isComposing || e.keyCode === 229; // 한글을 조합하는 중의 키. isComposing만으로는 놓치는 브라우저가 있다(T3 Code의 composer-logic.ts)
+addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.repeat && !ime(e) && e.target.matches('textarea') && matchMedia('(hover:hover)').matches) {
+    e.preventDefault();
+    e.target.form.requestSubmit();
+  }
+}); // PC에서는 엔터로 보낸다(한글을 쓰는 중에는 아니다)
 const fit = l => (l.dataset.v = $('input', l).value || $('input', l).placeholder); // 이름 칸은 글 길이만큼
 addEventListener('change', e => {
   const i = e.target;
@@ -355,11 +424,15 @@ addEventListener('change', e => {
   if (i.value !== i.defaultValue) send(i.form);
 });
 addEventListener('keydown', e => {
+  if (ime(e)) return;
   if (e.key === 'Escape' && e.target.matches('.nm input')) {
     e.preventDefault();
     e.target.value = e.target.defaultValue;
     fit(e.target.parentNode);
     e.target.blur();
+  } else if (e.key === 'Escape' && E.open) {
+    e.preventDefault();
+    unsee();
   } else if (e.key === 'Escape') S.open || F.open || moving ? (e.preventDefault(), shut()) : fold(false);
 });
 addEventListener('submit', e => {
@@ -373,6 +446,7 @@ addEventListener('submit', e => {
     const on = sw.getAttribute('aria-checked') !== 'true',
       k = sw.dataset.sw;
     for (const s of k ? document.querySelectorAll(`[data-sw="${CSS.escape(k)}"]`) : [sw]) {
+      freeze(s, on);
       s.setAttribute('aria-checked', on);
       (s.closest('dialog') ?? s.closest('.w,.bot'))?.classList.toggle(s.closest('.bot') ? 'no' : 'off', !on);
       if (s.closest('dialog') && !s.closest('.bot'))
@@ -387,17 +461,211 @@ addEventListener('submit', e => {
     for (const [k, y] of v) if (k !== 'job' && k !== 'a') x.searchParams.set(k, y);
     return go(x.href);
   }
-  send(f);
-  const i = $('input[name=text]', f),
-    t = f.previousElementSibling;
-  if (i && t?.matches('.talk')) {
-    const p = document.createElement('p');
-    p.textContent = i.value;
+  if (b?.name === 'press') {
+    if ('fix' in b.dataset) refill(b.dataset.fix, b.dataset.pics.split(',').filter(Boolean));
+    return void send(f, { press: b.value });
+  }
+  const i = $('[name=text]', f),
+    t = $('.talk', f.closest('.in') ?? f),
+    ph = $('.ph', f),
+    text = i?.value ?? '',
+    kids = [...(ph?.children ?? [])],
+    pix = kids.filter(k => !k.matches('.mc'));
+  if (ph) {
+    if (!text.trim() && !kids.length) return i.focus();
+    if (loads) return void up.then(() => f.isConnected && f.requestSubmit());
+  }
+  send(f, b?.name && { [b.name]: b.value }, () => {
+    if (i && !i.value) {
+      i.value = text;
+      ph?.append(...kids);
+      jot(i);
+    }
+  });
+  if (i) launch(f);
+  if (i && t) {
+    const p = document.createElement('p'),
+      r = i.getBoundingClientRect();
+    p.textContent = text;
+    ph?.replaceChildren();
+    dots();
+    if (pix.length) {
+      const g = document.createElement('span');
+      g.className = `shots${pix.length === 1 ? ' one' : ''}`;
+      g.append(
+        ...pix.map(k => {
+          const s = document.createElement('a');
+          s.append(copy(k.firstElementChild));
+          return s;
+        }),
+      );
+      p.append(g);
+    }
     t.append(p);
-    p.scrollIntoView({ block: 'nearest' });
+    t.dataset.k ? end() : p.scrollIntoView({ block: 'nearest' });
+    fly(p, r);
   } else if (i) say(i.placeholder.replace('시킬 일', '보냈어요'));
-  if (i) i.value = ''; // 카드에서 보낸 것은 알림으로 답하고, 큰 카드에는 '방금 시킨 일'로 나타난다
+  if (i) {
+    i.value = '';
+    jot(i);
+  } // 카드에서 보낸 것은 알림으로 답하고, 큰 카드에는 '방금 시킨 일'로 나타난다
 });
+// ── 채팅 입력창: 쓰던 글은 대화마다 이 기기에 남고, 사진은 줄여서 먼저 올린 뒤 번호만 보낸다 ──
+const box = () => $('#say textarea', S),
+  met = new WeakSet(),
+  slot = i => 'say:' + i.form.dataset.d;
+let loads = 0,
+  up = Promise.resolve();
+const jot = i => {
+  if (i.matches('#say textarea')) i.value ? localStorage.setItem(slot(i), i.value) : localStorage.removeItem(slot(i));
+};
+let late;
+addEventListener('input', e => {
+  if (!e.target.matches('textarea')) return;
+  typed = performance.now();
+  clearTimeout(late);
+  late = setTimeout(jot, 300, e.target);
+}); // 글자마다 적지 않고 손을 멈추면 적는다. 화면을 떠날 때는 바로(T3 Code의 composerDraftStore.ts)
+addEventListener('pagehide', () => box() && jot(box()));
+const copy = e => {
+  if (e.nodeName !== 'CANVAS') return e.cloneNode();
+  const c = e.cloneNode();
+  c.getContext('2d').drawImage(e, 0, 0);
+  return c;
+}; // 그린 것까지 베낀다
+function chip(pic, id) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.setAttribute('aria-label', '붙인 사진 빼기');
+  if (pic) b.append(pic);
+  if (id) named(b, id);
+  $('.ph', S).append(b);
+  return b;
+}
+const named = (b, id) => b.appendChild(Object.assign(document.createElement('input'), { type: 'hidden', name: 'pics', value: id }));
+function refill(text, pics) {
+  const i = box();
+  if (!i) return;
+  i.value = [text, i.value].filter(Boolean).join('\n');
+  jot(i);
+  for (const id of pics) chip(Object.assign(new Image(), { src: '/pic/' + id, alt: '' }), id);
+  i.focus();
+}
+function attach(files) {
+  const l = [...files].filter(f => f.type.startsWith('image/')),
+    ph = $('.ph', S),
+    room = 6 - (ph?.querySelectorAll(':scope>:not(.mc)').length ?? 6);
+  if (!ph || !l.length) return;
+  if (l.length > room) say('사진은 여섯 장까지 붙일 수 있어요');
+  up = Promise.all([up, ...l.slice(0, room).map(load)]);
+}
+async function load(file) {
+  const b = chip();
+  loads++;
+  b.className = 'up';
+  try {
+    const m = await createImageBitmap(file),
+      k = Math.min(1, 2000 / Math.max(m.width, m.height)),
+      c = Object.assign(document.createElement('canvas'), { width: Math.round(m.width * k), height: Math.round(m.height * k) }),
+      g = c.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(m, 0, 0, c.width, c.height);
+    b.prepend(c);
+    let d;
+    for (const q of [0.86, 0.7, 0.5, 0.3]) {
+      d = await new Promise(ok => c.toBlob(ok, 'image/jpeg', q));
+      if (d.size < 14e5) break;
+    }
+    const r = await fetch('/photo', { method: 'POST', body: d });
+    if (!r.ok) throw new Error('올리지 못함');
+    named(b, (await r.json()).id);
+  } catch {
+    b.remove();
+    say(`${file.name || '사진'}을 붙이지 못했어요`);
+  } finally {
+    loads--;
+    b.className = '';
+  }
+}
+addEventListener('change', e => {
+  if (!e.target.matches('.pic input')) return;
+  attach(e.target.files);
+  e.target.value = '';
+  box()?.focus();
+});
+addEventListener('click', e => {
+  const c = e.target.closest('.cp');
+  if (!c) return;
+  navigator.clipboard.writeText(c.previousElementSibling.textContent).then(
+    () => {
+      c.textContent = '복사했어요';
+      setTimeout(() => (c.textContent = '복사'), 1500);
+    },
+    () => say('복사하지 못했어요'),
+  );
+});
+addEventListener('click', e => {
+  e.target.closest('.ph button')?.remove();
+  dots();
+});
+// ── 결과물에 표시하기: 그림은 누른 자리, 영상은 지금 장면, 페이지는 방금 누른 곳. 입력창 위에 번호로 쌓인다 ──
+let hint = '';
+function dots() {
+  // 지금 보는 그림 위의 번호. 입력창 위의 표시에서 다시 그린다
+  const m = $('.mk', S),
+    g = m && $('img', m);
+  if (!g) return;
+  for (const x of m.querySelectorAll('i')) x.remove();
+  [...S.querySelectorAll('.mc input')].forEach((x, n) => {
+    const [id, px, py] = x.value.split('|');
+    if (id === m.dataset.r && px)
+      m.insertAdjacentHTML(
+        'beforeend',
+        `<i style="left:${g.offsetLeft + px * g.offsetWidth}px;top:${g.offsetTop + py * g.offsetHeight}px">${n + 1}</i>`,
+      );
+  });
+}
+addEventListener('resize', dots);
+function mark(m, x, y, t, word) {
+  if (S.querySelectorAll('.mc').length > 11) return;
+  const b = chip();
+  b.className = 'mc';
+  b.setAttribute('aria-label', '표시 빼기');
+  b.append(word || m.dataset.n);
+  named(b, [m.dataset.r, x, y, t, word].join('|')).name = 'marks';
+  dots();
+  box().focus();
+}
+addEventListener('click', e => {
+  const m = e.target.closest('.mk'),
+    v = m && $('video', m);
+  if (!m || !$('.ph', S)) return;
+  if (e.target.matches('img,i')) {
+    const q = $('img', m).getBoundingClientRect();
+    mark(m, ((e.clientX - q.left) / q.width).toFixed(3), ((e.clientY - q.top) / q.height).toFixed(3), '', '');
+  } else if (e.target.matches('.mk>button'))
+    v
+      ? mark(m, '', '', v.currentTime.toFixed(1), `${Math.floor(v.currentTime / 60)}:${two(Math.floor(v.currentTime % 60))}`)
+      : hint
+        ? mark(m, '', '', '', hint)
+        : say('페이지에서 가리킬 곳을 먼저 눌러 주세요');
+});
+addEventListener('message', e => {
+  if (e.source === $('.mk iframe', S)?.contentWindow && typeof e.data?.hint === 'string') hint = e.data.hint.slice(0, 80);
+});
+addEventListener('paste', e => {
+  if (S.open && e.clipboardData?.files.length) {
+    e.preventDefault();
+    attach(e.clipboardData.files);
+  }
+});
+for (const t of ['dragover', 'drop'])
+  addEventListener(t, e => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    if (t === 'drop' && S.open) attach(e.dataTransfer.files);
+  });
 // ── 작업 화면: 칸을 키우면 넘치는 것이 폴더로 들어가고, 줄이면 나온다. 고른 것은 칸의 크기라서 창이나 브라우저 배율이 바뀌어도 같은 크기로 다시 채운다 ──
 const J = $('#jobs'),
   Z = $('#zoom'),
@@ -736,12 +1004,259 @@ function dress() {
   else if (sent && $('.slide[data-done]', S)) {
     const o = sent;
     sent = null;
+    spark($('.slide[data-done]', S));
     setTimeout(() => S.open && at() === o && shut(), 1100);
+  }
+  const i = box();
+  if (i && !met.has(i)) {
+    met.add(i);
+    i.value ||= localStorage.getItem(slot(i)) ?? '';
   }
   tick();
 }
+// ── 누른 것이 따라오고, 얼고, 밀려 들어오고, 날아간다 (참고: x.com/uxdamini_ 의 카드 앱 영상. 코드는 가져오지 않았다) ──
+const inView = e => {
+    const r = e?.getBoundingClientRect();
+    return !!r?.width && r.bottom > 0 && r.top < innerHeight;
+  },
+  SOFT = 'cubic-bezier(.2,.95,.25,1)',
+  HOP = 'cubic-bezier(.3,1.4,.5,1)';
+const icon = id => {
+  // 함께 옮겨 갈 것: 칸의 아이콘, 채팅에서는 줄에 있던 결과 사진이 대화 속 제자리로(아래 버튼도 이름을 붙여 사진 위에 둔다)
+  const t = tile(id),
+    src = t?.matches('.rooms a') && $('img', t)?.getAttribute('src'),
+    e = src
+      ? S.open
+        ? [...S.querySelectorAll('.shots :is(img,video)')].find(x => (x.getAttribute('poster') ?? x.getAttribute('src')) === src)
+        : $('img', t)
+      : S.open
+        ? $('.who .app', S)
+        : t && $('.app', t);
+  return inView(e) ? [e, src && S.open && $('.ask', S)].filter(Boolean) : [];
+};
+const ROWS = '#today [data-k]:not(.cell),#chats .rooms a[data-k]',
+  marks = () => {
+    const t = $('.talk[data-k]', S),
+      p = t && [...t.children].findLast(e => e.matches('p')),
+      air = p?.getAnimations().some(a => a.playState === 'running') && p.getBoundingClientRect();
+    return {
+      air,
+      rows: new Map(
+        [...document.querySelectorAll(ROWS)].filter(inView).map(e => [e, [e.getBoundingClientRect(), $('time', e)?.textContent]]),
+      ),
+      talk: S.open && t ? [t.dataset.k, t.children.length, !!t.lastElementChild?.querySelector('.beat')] : null,
+    };
+  };
+const rise = (e, i = 0) =>
+    e.animate(
+      [
+        { opacity: 0, translate: '0 16px' },
+        { opacity: 1, translate: '0 0' },
+      ],
+      { duration: 460, delay: i * 55, easing: SOFT, fill: 'backwards' },
+    ),
+  glow = e => {
+    const c = `color-mix(in srgb,var(--h) 38%,${e.matches('.w') ? 'var(--tile)' : 'transparent'})`;
+    e.animate(
+      [{ backgroundColor: c, boxShadow: `0 0 0 8px ${c}`, borderRadius: '10px', offset: 0 }].map(k =>
+        e.matches('.w') ? { backgroundColor: c, offset: 0 } : k,
+      ),
+      { duration: 1500, easing: 'ease-out' },
+    );
+  };
+function arrive({ air, rows, talk }) {
+  // 새 줄은 자리를 벌리고 들어와 잠깐 밝았다가 가라앉는다. 새 답은 아래에서 차례로 올라온다
+  if (calmly() || moving) return;
+  const l = [...document.querySelectorAll(ROWS)].filter(inView),
+    kin = e => [...rows.keys()].some(o => o.parentNode === e.parentNode),
+    news = l.filter(e => (rows.has(e) ? rows.get(e)[1] !== $('time', e)?.textContent : kin(e)));
+  if (rows.size)
+    for (const e of l) {
+      const was = rows.get(e)?.[0],
+        r = e.getBoundingClientRect(),
+        x = was && was.left - r.left,
+        y = was && was.top - r.top;
+      if (was ? Math.abs(x) + Math.abs(y) > 2 : kin(e))
+        e.animate([was ? { translate: `${x}px ${y}px` } : { opacity: 0, translate: '0 -18px', scale: 0.97 }, { translate: '0 0' }], {
+          duration: 560,
+          easing: SOFT,
+        });
+    }
+  if (news.length < 4) news.forEach(glow); // 오래 덮어 뒀다 열어서 한꺼번에 바뀐 때는 반짝이지 않는다
+  const t = talk && $('.talk[data-k]', S);
+  if (!t || t.dataset.k !== talk[0]) return;
+  const p = air && [...t.children].findLast(e => e.matches('p'));
+  if (p) {
+    p.getAnimations().forEach(a => a.cancel());
+    fly(p, air, 1);
+  } // 날던 말은 화면이 갈려도 그 자리에서 이어 난다
+  [...t.children]
+    .slice(talk[1])
+    .filter(e => e !== p)
+    .forEach(rise);
+  if (talk[2] && t.children.length === talk[1] && !$('.beat', t.lastElementChild))
+    [...t.lastElementChild.children].slice(0, 12).forEach(rise);
+}
+function freeze(s, on) {
+  // 끄면 스위치 자리에서 서리가 번지고 얼음 결정이 스친다. 켜면 제 색이 번지고 아이콘이 뛴다
+  const big = s.closest('dialog') && !s.closest('.bot'),
+    e = big ? $('.who .app', S) : s.closest('.w,.bot');
+  if (calmly() || !inView(e)) return;
+  const r = e.getBoundingClientRect(),
+    b = s.getBoundingClientRect(),
+    x = big ? r.width / 2 : b.left + b.width / 2 - r.left,
+    y = big ? r.height / 2 : b.top + b.height / 2 - r.top,
+    at = R => `circle(${R}px at ${x}px ${y}px)`,
+    far = Math.hypot(r.width, r.height),
+    i = document.createElement('i'),
+    mark = big ? e : $('.app', e),
+    c = getComputedStyle(mark ?? e).getPropertyValue('--h');
+  i.className = 'ice';
+  Object.assign(i.style, {
+    left: r.left + 'px',
+    top: r.top + 'px',
+    width: r.width + 'px',
+    height: r.height + 'px',
+    borderRadius: getComputedStyle(e).borderRadius,
+    background: on ? tile(s.dataset.sw)?.style.getPropertyValue('--h') || c : '',
+  });
+  const f = !on && r.height > 50 && $('.app .ic,.ic', big ? S : e)?.cloneNode(true);
+  if (f) {
+    const u = $('use', f);
+    u.setAttribute('href', u.getAttribute('href').replace(/#.*/, '#snowflake'));
+    i.append(f);
+    f.animate(
+      [
+        { scale: 0.4, rotate: '-50deg', opacity: 0 },
+        { scale: 1.12, rotate: '6deg', opacity: 1, offset: 0.35 },
+        { scale: 1, rotate: '14deg', opacity: 1, offset: 0.6 },
+        { scale: 1.05, rotate: '20deg', opacity: 0 },
+      ],
+      { duration: 1000, easing: 'ease-out', fill: 'both' },
+    );
+  }
+  (e.closest('dialog') ?? body).append(i);
+  i.animate(
+    [
+      { clipPath: at(0), opacity: on ? 0.75 : 0.95 },
+      { clipPath: at(far), opacity: on ? 0.4 : 0.85, offset: 0.42 },
+      { clipPath: at(far), opacity: 0 },
+    ],
+    { duration: on ? 700 : 1000, easing: 'cubic-bezier(.3,.6,.3,1)', fill: 'both' },
+  ).finished.then(() => i.remove());
+  mark?.animate(
+    on
+      ? [{ scale: 1 }, { scale: 0.82, offset: 0.2 }, { scale: 1.24, rotate: '-8deg', offset: 0.5 }, { scale: 1 }]
+      : [{ translate: '0' }, { translate: '-2px' }, { translate: '2px' }, { translate: '-2px' }, { translate: '1px' }, { translate: '0' }],
+    { duration: on ? 560 : 380, easing: 'ease-out' },
+  );
+}
+const fly = (p, r, on) => {
+  if (calmly()) return;
+  const q = p.getBoundingClientRect(),
+    o = on ? {} : { scale: 0.94, opacity: 0.35 };
+  p.animate([{ translate: `${r.left - q.left}px ${r.top - q.top}px`, ...o }, { translate: '0 0' }], {
+    duration: 560,
+    easing: 'cubic-bezier(.3,.9,.3,1)',
+  });
+}; // 보낸 말이 입력창에서 제자리로 날아오른다
+const launch = f => {
+  if (!calmly())
+    $('button:not(.halt) .ic', f)?.animate(
+      [{ translate: '0 0' }, { translate: '26px -26px', offset: 0.42 }, { translate: '-26px 26px', offset: 0.43 }, { translate: '0 0' }],
+      { duration: 620, easing: 'cubic-bezier(.5,0,.3,1)' },
+    );
+};
+function spark(el) {
+  if (calmly() || !inView(el)) return;
+  const r = el.getBoundingClientRect();
+  for (let n = 0; n < 16; n++) {
+    const b = document.createElement('i'),
+      a = Math.PI * (1.08 + (0.84 * n) / 15),
+      d = 70 + (60 * ((n * 7) % 5)) / 4;
+    b.className = 'bit';
+    Object.assign(b.style, {
+      left: r.left + r.width / 2 + 'px',
+      top: r.top + 8 + 'px',
+      background: ['#ffc53d', '#f4f1ea', 'var(--h)'][n % 3],
+    });
+    S.append(b);
+    b.animate(
+      [
+        { translate: '0 0', rotate: '0deg' },
+        { translate: `${Math.cos(a) * d * 1.5}px ${Math.sin(a) * d}px`, rotate: `${n * 40}deg`, opacity: 1, offset: 0.55 },
+        { translate: `${Math.cos(a) * d * 1.7}px ${Math.sin(a) * d + 60}px`, rotate: `${n * 80}deg`, opacity: 0 },
+      ],
+      { duration: 950, easing: 'cubic-bezier(.15,.7,.4,1)', fill: 'both' },
+    ).finished.then(() => b.remove());
+  }
+}
+// 결과 사진은 그 자리에서 화면 가득 커지고, 누르거나 끌어내리면 제자리로 돌아간다
+const E = document.createElement('dialog');
+E.className = 'see';
+body.append(E);
+let from2 = null,
+  y1 = null,
+  pulled = false;
+async function see(a) {
+  const s = (from2 = $('img', a)),
+    im = Object.assign(new Image(), { src: s.src, alt: a.getAttribute('aria-label') ?? '', draggable: false });
+  await im.decode().catch(() => {});
+  E.replaceChildren(im);
+  E.classList.toggle('vt', !!VT);
+  return next(() =>
+    morph(
+      s,
+      () => im,
+      () => E.showModal(),
+      undefined,
+      'shot',
+    ),
+  );
+}
+const unsee = () =>
+  next(
+    () =>
+      E.open &&
+      morph(
+        E.firstElementChild,
+        () => (from2?.isConnected ? from2 : null),
+        () => {
+          E.close();
+          E.style.removeProperty('--y');
+        },
+        undefined,
+        'shot',
+      ),
+  );
+E.addEventListener('pointerdown', e => {
+  y1 = e.clientY;
+  pulled = false;
+  E.setPointerCapture(e.pointerId);
+});
+E.addEventListener('pointermove', e => {
+  if (y1 === null) return;
+  const d = Math.max(0, e.clientY - y1);
+  pulled ||= d > 6;
+  E.style.setProperty('--y', d);
+});
+for (const t of ['pointerup', 'pointercancel'])
+  E.addEventListener(t, e => {
+    if (y1 === null) return;
+    const d = e.clientY - y1;
+    y1 = null;
+    if (pulled && d < 90) {
+      E.style.setProperty('--y', 0);
+      E.addEventListener('click', x => x.stopImmediatePropagation(), { once: true, capture: true });
+      setTimeout(() => (pulled = false));
+    }
+  });
 // ── 지금 도는 것, 끌어내려 닫기 ──
 function tick() {
+  for (const t of S.querySelectorAll('time[data-from]')) {
+    const s = lap(clock() - t.dataset.from);
+    if (t.textContent !== s) t.textContent = s;
+  }
   const el = $('#isl'),
     { began, took } = el.dataset;
   if (!began) return;
@@ -761,6 +1276,22 @@ const fold = on => {
   $('.tap', el).setAttribute('aria-expanded', on);
 };
 setInterval(tick, 1000);
+// 아이폰의 자판은 화면을 줄이지 않고 덮는다(interactive-widget을 따르지 않는다). 보이는 자리에 창을 맞춘다
+// 옮긴 곳: T3 Code의 PR #34998 pinShellToKeyboardViewport (apps/web/src/lib/softwareKeyboard.ts, MIT, chats/LICENSE.t3code)
+const V = window.visualViewport,
+  root = document.documentElement;
+let low = false; // 대화의 맨 아래를 보고 있었는지. 자판이 올라와도 마지막 말이 입력창 뒤로 숨지 않게
+S.addEventListener('scroll', () => (low = S.scrollHeight - S.scrollTop - S.clientHeight < 90), { passive: true });
+function overKeys() {
+  const h = Math.round(V.height),
+    up = V.scale <= 1.01 && root.clientHeight - h > 150,
+    top = Math.max(0, Math.round(V.offsetTop));
+  root.toggleAttribute('data-kb', up);
+  root.style.setProperty('--kb-h', h + 'px');
+  root.style.setProperty('--kb-b', Math.max(0, root.clientHeight - top - h) + 'px');
+  if (low && box() === document.activeElement) S.scrollTop = S.scrollHeight;
+}
+for (const t of ['resize', 'scroll']) V?.addEventListener(t, overKeys, { passive: true });
 let y0 = null;
 addEventListener('pointerdown', e => {
   if (e.target.closest('.grab')) {
@@ -801,7 +1332,7 @@ if (S.hasAttribute('open')) {
   const t = $('.toast');
   if (t) toast(t);
 }
-document.addEventListener('visibilitychange', () => document.hidden || refresh());
+document.addEventListener('visibilitychange', () => (document.hidden ? box() && jot(box()) : refresh()));
 dress();
 setTimeout(warm, 600);
 timer = setTimeout(refresh, (+body.dataset.poll || 30) * 1000);
