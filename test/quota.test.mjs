@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test, { after } from 'node:test';
-const T = mkdtempSync(`${homedir()}/.cache/quota-`);
+const T = mkdtempSync(join(tmpdir(), 'quota-'));
 Object.assign(process.env, { HOME: T, AGENT_OFFICE_HOME: `${T}/state`, PATH: '/usr/bin:/bin' });
 mkdirSync(`${T}/state`);
 mkdirSync(`${T}/.local/bin`, { recursive: true });
