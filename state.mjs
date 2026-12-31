@@ -9,9 +9,16 @@ export function state(job, hostSeen, now) {
 }
 export function ago(at, now) {
   const s = Math.max(0, now - at);
-  return s < 90 ? '방금' : s < 5400 ? `${Math.round(s / 60)}분 전` : s < 129600 ? `${Math.round(s / 3600)}시간 전` : `${Math.floor(s / 86400)}일 전`;
+  return s < 90
+    ? '방금'
+    : s < 5400
+      ? `${Math.round(s / 60)}분 전`
+      : s < 129600
+        ? `${Math.round(s / 3600)}시간 전`
+        : `${Math.floor(s / 86400)}일 전`;
 }
-export function missing(job, now) { // "안 온 것" 한 줄
+export function missing(job, now) {
+  // "안 온 것" 한 줄
   if (job.note?.startsWith('멈춤')) return '멈춤'; // 켜져 있는데 죽은 서비스, state가 멈췄다고 한 봇
   if (!job.last_ok) return '성공 기록 없음';
   const d = Math.floor((now - job.last_ok) / 86400);
