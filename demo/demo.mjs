@@ -1,8 +1,10 @@
 // 시연판: 지어낸 작업과 결과로 진짜 화면(pages)을 띄운다. 설치하기 전에 모습을 볼 때 쓴다.
 //   node demo/demo.mjs [포트]   →  http://127.0.0.1:4712
-// 버튼도 눌린다. 워커 대신 여기서 3초쯤 뒤에 적용된 것으로 바꾼다. 시계는 늘 2026-12-24 08:40에서 시작한다.
+// 버튼도 눌린다. 워커 대신 여기서 3초쯤 뒤에 적용된 것으로 바꾼다. 채팅도 AI를 부르지 않고 정해 둔 말로 답한다. 시계는 늘 2026-12-24 08:40에서 시작한다.
 import { readFileSync } from 'node:fs';
+import { desk } from '../chats/desk.mjs';
 import { open, pages, report } from '../hub.mjs';
+import { tiles as built } from '../office.mjs';
 const T0 = Date.parse('2026-12-24T08:40:12+09:00') / 1000,
   up = Date.now() / 1000,
   now = () => Math.floor(T0 + Date.now() / 1000 - up),
@@ -366,29 +368,232 @@ report(
 );
 for (const k of ['stage', 'sea', 'city', 'hill', 'road'])
   db.prepare('INSERT INTO pic VALUES(?,?,?)').run(k, now(), readFileSync(new URL(`./covers/${k}.jpg`, import.meta.url)));
+// 채팅: 지어낸 대화 여섯. 사진 자리에는 위의 표지를 쓴다
+const ago = m => T0 - m * 60,
+  pic = (k, name) => ({ id: 'm' + Buffer.from(k.padEnd(10, '_')).toString('hex'), v: 0, name }),
+  turn = (who, m, q, a, more) => ({ who, at: ago(m), q, a, err: '', files: [], pics: [], took: 48, on: false, ...more }),
+  room = (id, who, sub, title, m, turns, more) => ({
+    id,
+    who,
+    title,
+    kind: sub === '창고' || sub === '가격표' ? '가게' : sub ? '프로젝트' : '그 밖',
+    sub,
+    dir: sub,
+    at: ago(m),
+    state: '',
+    want: [],
+    turns,
+    ...more,
+  });
+for (const k of ['sea', 'hill'])
+  db.prepare('INSERT INTO shot VALUES(?,?,?,?)').run(pic(k).id, now(), '', readFileSync(new URL(`./covers/${k}.jpg`, import.meta.url)));
+const ROOMS = [
+  room(
+    'd1',
+    'codex',
+    '블로그',
+    '여행 글 표지 고르기',
+    6,
+    [
+      turn(
+        'codex',
+        31,
+        '겨울 바다 글에 쓸 표지를 두 장 그려 줘',
+        '두 장을 그렸습니다. 글이 조용한 편이라 색을 줄였습니다.\n\n1. 해 질 녘 바다\n2. 안개 낀 언덕\n\n**어느 쪽으로 할까요?**',
+        {
+          pics: [pic('sea', '바다.jpg'), pic('hill', '언덕.jpg')],
+          took: 95,
+          cmds: 2,
+        },
+      ),
+    ],
+    { state: 'ask' },
+  ),
+  room(
+    'd2',
+    'claude-code',
+    '날씨 봇',
+    '비 예보가 안 온 까닭 찾기',
+    11,
+    [
+      turn(
+        'claude-code',
+        14,
+        '어제 비가 왔는데 알림이 없었어. 왜 그랬는지 찾아 줘',
+        '예보를 받는 주소가 바뀌어서 이틀째 빈 답을 받고 있었습니다. 새 주소로 고쳤고, 봇을 다시 켜야 적용됩니다.',
+        {
+          files: ['forecast.mjs'],
+          cmds: 3,
+          steps: [
+            ['명령', 'tail -n 40 weather.log'],
+            ['', '이틀 전부터 답이 비어 있습니다.'],
+            ['고침', 'forecast.mjs'],
+          ],
+        },
+      ),
+    ],
+    { state: 'want', want: [{ id: '1.0', what: 'systemctl --user restart weather-bot', ok: true }], hear: true },
+  ),
+  room(
+    'd3',
+    'codex',
+    '사이트',
+    '글 목록 느린 것 고치기',
+    2,
+    [
+      turn('codex', 2, '글 목록이 느려. 어디가 느린지 재 보고 고쳐 줘', '', {
+        on: true,
+        doing: '명령 실행 중\nnode bench/list.mjs --rows 5000',
+      }),
+    ],
+    { state: 'run' },
+  ),
+  room('d4', 'claude-code', '창고', '재고표에 색 넣기', 70, [
+    turn(
+      'claude-code',
+      82,
+      '재고표에서 모자란 줄만 눈에 띄게 해 줘. 코덱스한테 한 번 봐 달라고 하고 정리해 줘',
+      '모자란 줄에만 옅은 노랑을 깔았습니다. 색을 못 가리는 사람도 알게 앞에 표시를 하나 더 두었습니다.\n\n**Codex에게 맡김**\n\nstock.html의 표가 색 없이도 읽히는지 봐 줘.',
+      { files: ['stock.html'] },
+    ),
+    turn('codex', 76, 'Codex의 답', '표시가 있어 색 없이도 읽힙니다. 숫자는 오른쪽으로 맞추면 더 빨리 읽힙니다.', { note: true }),
+    turn(
+      'claude-code',
+      74,
+      '',
+      '| 물건 | 남음 | 기준 |\n|---|---|---|\n| 머그컵 | 4 | 10 |\n| 담요 | 7 | 12 |\n\nCodex 말대로 숫자를 오른쪽으로 맞췄습니다. 지금 모자란 것은 이 둘입니다.',
+      { note: true, files: ['stock.html'] },
+    ),
+  ]),
+  room('d5', 'antigravity', '가격표', '모니터 값 석 달 치 정리', 190, [
+    turn(
+      'antigravity',
+      200,
+      '모니터 값이 석 달 동안 어떻게 바뀌었는지 짧게 알려 줘',
+      '10월 초 41만 원에서 시작해 11월 말에 36만 원까지 내렸고, 지금은 36만 5천 원입니다. 가장 쌌던 날은 11월 27일입니다.',
+    ),
+  ]),
+  room('d6', 'claude-code', '', '영수증 글자 읽기', 1500, [
+    turn('claude-code', 1510, '이 영수증에서 날짜랑 합계만 적어 줘', '12월 23일, 합계 48,200원입니다.'),
+  ]),
+  room('d7', 'claude-code', '블로그', '겨울 여행 글 다듬기', 320, [
+    turn('claude-code', 330, '문장이 길어. 반으로 줄여 줘', '1,840자를 960자로 줄였습니다. 숙소 이야기는 뒤로 옮겼습니다.', {
+      files: ['winter.md'],
+    }),
+  ]),
+  room('d8', 'antigravity', '창고', '바코드 사진에서 번호 읽기', 900, [
+    turn(
+      'antigravity',
+      905,
+      '사진 12장에서 바코드 번호를 읽어 표로 만들어 줘',
+      '12장 가운데 11장을 읽었습니다. 7번 사진은 흔들려서 못 읽었습니다.',
+      {
+        files: ['barcode.csv'],
+      },
+    ),
+  ]),
+  room('d9', 'claude-code', '사이트', '방문 수 그래프 넣기', 1200, [
+    turn('claude-code', 1212, '첫 화면에 지난 30일 방문 수를 그려 줘', '선 하나로 그렸습니다. 가장 많던 날에만 숫자를 적었습니다.', {
+      files: ['index.html'],
+    }),
+  ]),
+  room('d10', 'codex', '', '회의 장소 세 곳 비교', 1700, [
+    turn(
+      'codex',
+      1710,
+      '여덟 명이 두 시간 쓸 곳 세 군데만 비교해 줘',
+      '값, 거리, 화면이 있는지로 비교했습니다. 역에서 가장 가까운 곳은 두 번째입니다.',
+    ),
+  ]),
+];
+const cfg = { chats: true, folders: [], groups: [], machines: [{ id: 'here', name: '내 컴퓨터' }] },
+  later = ms => new Promise(r => setTimeout(r, ms));
+async function call(name, q, { line } = {}) {
+  if (name === 'rooms.mjs')
+    return {
+      code: 0,
+      err: '',
+      out: JSON.stringify({
+        source: 'chats',
+        key: 'chats',
+        name: 'AI 대화',
+        project: 'AI 대화',
+        kind: 'schedule',
+        cadence: '부를 때',
+        enabled: true,
+        can: [],
+        does: 'Claude, Codex, Gemini와 나누는 대화입니다. 다른 창에서 나눈 것도 함께 나옵니다.',
+        run: ago(2),
+        next: null,
+        ok: true,
+        last_ok: now(),
+        note: '',
+        rooms: ROOMS,
+        kinds: [
+          ['가게', ['창고', '가격표']],
+          ['프로젝트', []],
+          ['그 밖', []],
+        ],
+        dirs: ['가격표', '날씨 봇', '블로그', '사이트', '창고'],
+        quota: {
+          'claude-code': [
+            ['5시간', 62, T0 + 7800],
+            ['이번 주', 38, T0 + 3 * DAY],
+          ],
+          codex: [['이번 주', 81, T0 + 5 * DAY]],
+        },
+        runs: [],
+      }),
+    };
+  if (name !== 'reply.mjs') return { code: 0, out: '', err: '' };
+  let r = ROOMS.find(r => r.id === q.chat || r.key === q.chat);
+  if (!r) ROOMS.unshift((r = room('d' + (ROOMS.length + 1), q.who, q.dir ?? '', q.text.slice(0, 40), 0, [], { key: q.chat })));
+  line?.('생각하는 중');
+  await later(2500);
+  Object.assign(r, { state: '', want: [], at: now() });
+  r.turns.push({
+    ...turn(
+      q.who || r.who,
+      0,
+      q.text,
+      '여기는 시연판이라 진짜 AI를 부르지 않습니다. 설치하고 "채팅 켜줘"라고 하면 이 자리에서 답이 옵니다.',
+      { took: 3, qp: (q.pics ?? []).map(p => ({ id: p.id, v: 0, name: '붙인 사진' })) },
+    ),
+    at: now(),
+  });
+  return { code: 0, out: '', err: '' };
+}
+const talks = desk(db, () => cfg, { call, now });
+await talks.tick();
 const port = Number(process.argv[2]) || 4712,
-  page = pages(db, () => tiles, { port }, now),
+  page = pages(
+    db,
+    () => [...tiles, ...built({ cards: [], chats: true })],
+    { port, chats: () => true, kick: h => h === 'chat' && talks.serve() },
+    now,
+  ),
   TURN = [
     ['price', 48],
     ['mail', 25],
   ];
-let turn = 0,
+let who = 0,
   began = T0 - 12;
+setInterval(() => talks.tick().catch(e => console.error(e.message)), 5000);
 setInterval(() => {
   // 워커 흉내: 보고 시각을 새로 찍고, 번갈아 돌리고, 눌린 명령을 조금 뒤에 적용한다
   const n = now(),
     set = (id, on, at) => db.prepare("UPDATE job SET running=?, more=json_set(more,'$.began',?) WHERE id=?").run(on, at, 'vm:' + id);
   db.prepare('UPDATE host SET seen=?').run(n);
   if (process.argv[3] !== 'old') db.prepare("UPDATE job SET more=json_set(more,'$.gauge.at',?) WHERE id='vm:tank'").run(n);
-  if (n - began > TURN[turn][1]) {
-    set(TURN[turn][0], 0, null);
-    if (n - began > TURN[turn][1] + 5) {
-      turn = 1 - turn;
+  if (n - began > TURN[who][1]) {
+    set(TURN[who][0], 0, null);
+    if (n - began > TURN[who][1] + 5) {
+      who = 1 - who;
       began = n;
-      set(TURN[turn][0], 1, n);
+      set(TURN[who][0], 1, n);
     }
   }
-  for (const c of db.prepare('SELECT * FROM command WHERE done IS NULL').all()) {
+  for (const c of db.prepare("SELECT * FROM command WHERE done IS NULL AND verb<>'ask'").all()) {
     const done = (out = '') => db.prepare("UPDATE command SET done=?, result='ok', out=? WHERE id=?").run(n, out, c.id);
     if (n - c.at < 2) continue;
     if (c.verb.startsWith('try:')) {

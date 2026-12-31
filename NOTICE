@@ -7,7 +7,11 @@ This product includes:
 - Phosphor Icons 2.1.1 (assets/icons.svg), Copyright (c) 2020-2025 Phosphor Icons. MIT License.
 - Motion patterns in assets/app.css and assets/app.js follow Lucian UX/UI Prompt nos. 096, 098, 328, 459 and 462 (lucianlabs.dev/uxui-prompt), Copyright (c) 2026 Seokwoooo. MIT License.
 
-  MIT License (applies to the two items above)
+- T3 Code (https://github.com/pingdotgg/t3code, commit 869e71a5), Copyright (c) 2026 T3 Tools Inc. MIT License, full text in chats/LICENSE.t3code. chats/t3.mjs is a port; parts of chats/hold.mjs, chats/quota.mjs, chats/reply.mjs and assets/app.js follow its behaviour.
+- OpenFactory 1.22.0, Copyright (c) 2026 Agently. MIT License, full text in chats/LICENSE.openfactory. Parts of chats/talk.mjs (how each CLI is called and read, secret masking) are derived from it.
+- OpenBot 0.1.11 (https://github.com/NorbertBodziony/openbot). Apache License 2.0, full text in chats/LICENSE.openbot, notice in chats/NOTICE.openbot. Parts of chats/relay.mjs are modified from it.
+
+  MIT License (applies to Phosphor Icons and Lucian UX/UI Prompt)
 
   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 

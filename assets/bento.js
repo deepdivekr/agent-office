@@ -153,3 +153,11 @@ export function plan(all, c, r, shape, tight, pin) {
   }
   return { cap: most, spots: [] };
 }
+export const lap = s => {
+  s = Math.max(0, Math.floor(s));
+  return s < 60
+    ? `${s}초`
+    : s < 3600
+      ? `${Math.floor(s / 60)}분 ${s % 60}초`
+      : `${Math.floor(s / 3600)}시간 ${Math.floor((s % 3600) / 60)}분`;
+}; // 걸린 시간. 채팅에서 서버와 화면이 같이 적는다

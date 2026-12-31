@@ -1,11 +1,16 @@
-// 화면: 피드(크기가 다른 위젯판)와 작업(분류끼리 모인 벤토, 넘치는 칸은 폴더). 칸을 누르면 그 칸이 상세(dialog)가 된다. 피드의 상세는 결과물의 기록, 작업의 상세는 제어판이다.
+// 화면: 피드(크기가 다른 위젯판), 작업(분류끼리 모인 벤토, 넘치는 칸은 폴더). 칸을 누르면 그 칸이 상세(dialog)가 된다. 피드의 상세는 결과물의 기록, 작업의 상세는 제어판이다. 채팅은 켠 사람에게만 나온다.
 // 주소 하나 = 화면 하나다(?o=칸 &post=결과 &more=1 &ask=되묻기, /jobs?f=1은 폴더). 스크립트가 없어도 모든 링크와 버튼이 동작하고, app.js는 바뀐 자리만 갈아 끼운다.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { missing } from './state.mjs';
-import { plan } from './assets/bento.js';
+import { lap, plan } from './assets/bento.js';
 const file = n => readFileSync(new URL('./assets/' + n, import.meta.url)),
-  TYPE = { css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', svg: 'image/svg+xml', woff2: 'font/woff2' };
+  TYPE = {
+    css: 'text/css; charset=utf-8',
+    js: 'text/javascript; charset=utf-8',
+    svg: 'image/svg+xml',
+    woff2: 'font/woff2',
+  };
 // 작업의 분류. 이 차례로 화면에 모여 앉는다: 회사 일, 투자, 소식, 콘텐츠, 공부, 살림, 내 서비스, 서버·도구, 기타. 같은 분류는 카드 배경색이 같다
 export const CATS = ['work', 'invest', 'news', 'content', 'study', 'home', 'service', 'server', 'etc'],
   BACK = [250, 300, 200, 28, 352, 75, 145].map(h => `oklch(.37 .075 ${h})`).concat('oklch(.4 .012 265)', 'oklch(.33 .02 75)'),
@@ -51,15 +56,32 @@ const inline = s =>
     .replace(/https?:\S+|\d+(?:,\d{3})+[\d.]*|\b\w&#38;\w\b/g, m => (m.startsWith('http') ? m : `<span class="keep">${m}</span>`))
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/!?\[([^\]\n]+)\]\((?:&#60;)?(?:(?:file:|~?\/|\.\.?\/|[A-Za-z]:[\\/])[^)\n]*|[^)\s:]+\.\w{1,8}(?:[:#][\w-]+)*)\)/g, '$1') // 이 컴퓨터의 파일 [이름](자리)은 이름만
     .replace(
-      /\[([^\]\n]+)\]\((https?:\/\/[^\s<>()]+)\)|https?:\/\/[^\s<>()]+/g,
+      /\[([^\]\n]+)\]\((https?:\/\/[^\s<>()]+)\)|https?:\/\/[^\s<>()\p{Script=Hangul}\p{Script=Han}、。，．「」『』（）【】“”‘’…]*[^\s<>()\p{Script=Hangul}\p{Script=Han}、。，．「」『』（）【】“”‘’….,;:!?'"*]/gu,
       (u, label, to) => `<a href="${to ?? u}" rel="noreferrer" target="_blank">${label ?? (u.length > 60 ? u.slice(0, 57) + '…' : u)}</a>`,
     ); // [글](주소)와 맨 주소
+// 목록: { deep, n, s }. 들여 쓴 것은 앞 줄의 안에, 번호가 있으면 적힌 번호부터
+function nest(l) {
+  const tag = l[0].n == null ? 'ul' : 'ol',
+    out = [];
+  for (let i = 0; i < l.length; ) {
+    let j = i + 1;
+    while (j < l.length && l[j].deep > l[0].deep) j++;
+    if (j === i + 1 && j < l.length && l[j].deep === l[0].deep && (l[j].n == null) !== (tag === 'ul'))
+      return `${wrap(tag, l[0].n, [...out, `<li>${inline(l[i].s)}</li>`])}${nest(l.slice(j))}`; // 점 목록 뒤에 바로 번호 목록
+    out.push(`<li>${inline(l[i].s)}${j > i + 1 ? nest(l.slice(i + 1, j)) : ''}</li>`);
+    i = j;
+  }
+  return wrap(tag, l[0].n, out);
+}
+const wrap = (tag, n, l) => `<${tag}${n > 1 ? ` start="${n}"` : ''}>${l.join('')}</${tag}>`;
 export function markdown(text) {
-  // 보고서에 실제로 나오는 것만: 제목, 표, 목록, 문단
+  // 보고서와 답에 실제로 나오는 것만: 제목, 표, 목록, ``` 사이의 글, 문단
   const out = [];
   let table = [],
-    list = [];
+    list = [],
+    code = null;
   const flush = () => {
     if (table.length) {
       const [h, , ...r] = table;
@@ -67,33 +89,48 @@ export function markdown(text) {
         `<div class="t"><table><tr>${h.map(c => `<th>${inline(c)}</th>`).join('')}</tr>${r.map(x => `<tr>${x.map(c => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</table></div>`,
       );
     }
-    if (list.length) out.push(`<ul>${list.map(x => `<li>${inline(x)}</li>`).join('')}</ul>`);
+    if (list.length) out.push(nest(list));
     table = [];
     list = [];
   };
+  const box = () => {
+    if (code) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+    code = null;
+  };
   for (const l of text.split('\n')) {
+    if (/^\s*```/.test(l)) {
+      flush();
+      if (code) box();
+      else code = [];
+      continue;
+    }
+    if (code) {
+      code.push(l);
+      continue;
+    }
     if (/^\s*\|.*\|\s*$/.test(l)) {
       if (list.length) flush();
       table.push(
         l
           .trim()
           .slice(1, -1)
-          .split('|')
-          .map(c => c.trim()),
+          .split(/(?<!\\)\|/)
+          .map(c => c.trim().replaceAll('\\|', '|')),
       );
       continue;
     }
-    const li = /^\s*(?:[-*]|\d+\.) (.*)$/.exec(l),
+    const li = /^(\s*)(?:[-*]|(\d{1,4})\.) (.*)$/.exec(l),
       h = /^(#{1,4}) (.*)$/.exec(l);
     if (li) {
       if (table.length) flush();
-      list.push(li[1]);
+      list.push({ deep: Math.max(li[1].replaceAll('\t', '  ').length, list[0]?.deep ?? 0), n: li[2] && +li[2], s: li[3] });
       continue;
     }
     flush();
     if (h) out.push(`<h3>${inline(h[2])}</h3>`);
     else if (l.trim()) out.push(`<p>${inline(l)}</p>`);
   }
+  box();
   flush();
   return out.join('');
 }
@@ -202,15 +239,21 @@ const nameOf = p => {
   const [t] = head(p);
   return p.line || (t ? tidy(t, p.name) : p.name);
 };
-export const GIVE_UP = 2400; // 이만큼 지나도 답이 없으면 못 받은 것으로 본다(ask.mjs는 25분에서 멈춘다)
+export const GIVE_UP = 2400; // 이만큼 지나도 답이 없으면 못 받은 것으로 본다(창구는 25분에서 멈춘다)
 export const talk = (db, tile, n) =>
   db
     .prepare("SELECT * FROM command WHERE verb='ask' AND json_extract(args,'$.tile')=? ORDER BY id DESC LIMIT ?")
     .all(tile, n)
     .reverse()
-    .map(c => ({ ...c, text: JSON.parse(c.args).text }));
+    .map(c => {
+      const { text, chat, press, who, dir, pics, after, from } = JSON.parse(c.args);
+      return { ...c, text, chat, press, who, dir, pics, after, from };
+    });
 export function helper(db, list) {
-  // 시킬 일을 받을 AI가 있는 컴퓨터(host.ask). 지금은 아무도 적지 않아서 입력 칸이 나오지 않는다
+  // 말을 받을 AI가 있는 컴퓨터. 채팅 칸은 그 대화가 있는 컴퓨터다. 다른 칸은 host.ask인데 아직 아무도 적지 않아서 입력 칸이 나오지 않는다
+  const chats = list.find(j => j.rooms);
+  if (chats)
+    return { host: chats.host, by: 'AI', seen: db.prepare('SELECT seen FROM host WHERE id=?').get(chats.host)?.seen ?? 0, job: chats.id };
   const on = list.filter(j => j.state !== 'off'),
     l = on.length ? on : list,
     count = h => l.filter(j => j.host === h).length;
@@ -221,7 +264,9 @@ export function helper(db, list) {
     .sort((a, b) => count(b.id) - count(a.id))[0];
   return h && { host: h.id, by: h.ask, seen: h.seen, job: l.find(j => j.host === h.id).id };
 }
-const waits = (c, now) => !c.done && now - (c.began ?? c.at) < (c.began ? GIVE_UP : 7 * DAY); // 아직 답을 기다리는 요청
+const waits = (c, now) => !c.done && now - (c.began ?? c.at) < (c.began ? GIVE_UP : 7 * DAY),
+  HELD = '붙잡음',
+  going = (c, now) => c.result !== HELD && waits(c, now); // 아직 답을 기다리는 요청. HELD: 앞의 일이 멈춰서 사용자가 보내라고 할 때까지 붙잡아 둔 말
 // ── 칸: 봇 여럿을 사용자가 부르는 이름 하나로 묶는다. 이름·분류·하는 일·그림은 tiles.json, 거기 없는 작업은 앞 낱말로 저절로 칸이 생긴다(기타) ──
 export const labels = db =>
   new Map(
@@ -464,6 +509,8 @@ const draft = (p, when = '') => {
         : 0; // 글 전체. 4천 자가 넘으면 소제목(없으면 빈 줄)에서 끊어 나머지를 접고, 기계가 뱉은 줄은 뺀다
   return `<div class="draft">${when && `<small>${when}</small>`}${t ? `<b>${esc(tidy(t, p.name))}</b>` : ''}${bodyHtml(p, at ? text.slice(0, at) : text)}${at ? `<details data-k="${esc(p.id)}"><summary>이어서 보기 <small>${(text.length - at).toLocaleString('ko-KR')}자 더</small></summary>${bodyHtml(p, text.slice(at).trim())}</details>` : ''}</div>`;
 };
+const soon = (t, now) =>
+  `${kd(t) === kd(now) ? '오늘' : kd(t) - kd(now) === 1 ? '내일' : `${D(t).getUTCMonth() + 1}월 ${D(t).getUTCDate()}일`} ${time(t)}`;
 const since = (t, now, today) => (kd(t) === kd(now) ? today : kd(now) - kd(t) === 1 ? '어제' : `${kd(now) - kd(t)}일 전`); // 오늘 것이 아니면 그렇다고 적는다
 // 칸에 넣을 그림의 재료. 이틀 넘게 새것이 없으면 그리지 않고 "조용히 도는 것"으로 보낸다
 function art(db, g, now) {
@@ -509,6 +556,21 @@ function art(db, g, now) {
         }
       : null;
   }
+  if (g.kind === 'rooms') {
+    // AI 대화: 나를 기다리는 것과 방금 끝난 것 셋, 최근 결과물 셋
+    const l = order2(
+      (lobby(g)?.rooms ?? []).filter(c => now - c.at < DAY),
+      now,
+    ).slice(0, 3);
+    return l.length
+      ? {
+          w: 2,
+          time: since(Math.max(...l.map(c => c.at)), now, time(Math.max(...l.map(c => c.at)))),
+          rooms: l,
+          pics3: l.flatMap(c => newest(c, 2)).slice(0, 3),
+        }
+      : null;
+  }
   const posts = last();
   if (!posts.length) return null;
   if (g.kind === 'clips') {
@@ -543,29 +605,31 @@ function art(db, g, now) {
   };
 }
 const picture = (g, a, side) =>
-  a.gauge
-    ? gauge(a.gauge)
-    : a.pics
-      ? strip(g, side ? a.pics : a.pics.slice(0, 5), side ? '' : url('/', { o: g.id }))
-      : a.words
-        ? bubbles(g, a.words)
-        : a.heads
-          ? side
-            ? a.bars
-              ? bars(a.bars)
-              : ''
-            : `<div class="duo">${news(a)}${a.bars ? bars(a.bars) : ''}</div>`
-          : a.num
+  a.rooms
+    ? `<div class="duo"><ul class="heads">${a.rooms.map(c => `<li>${MOOD[c.state] ? `<em${c.state === 'run' ? '' : ' class="y"'}>${MOOD[c.state]}</em> ` : ''}${esc(c.title)}</li>`).join('')}</ul>${a.pics3.length ? `<div class="trio">${a.pics3.map(still).join('')}</div>` : ''}</div>`
+    : a.gauge
+      ? gauge(a.gauge)
+      : a.pics
+        ? strip(g, side ? a.pics : a.pics.slice(0, 5), side ? '' : url('/', { o: g.id }))
+        : a.words
+          ? bubbles(g, a.words)
+          : a.heads
             ? side
-              ? ''
-              : number(a.num)
-            : side
-              ? ''
-              : `<div class="fill"><div class="paper">${esc(a.paper)}</div></div>`;
+              ? a.bars
+                ? bars(a.bars)
+                : ''
+              : `<div class="duo">${news(a)}${a.bars ? bars(a.bars) : ''}</div>`
+            : a.num
+              ? side
+                ? ''
+                : number(a.num)
+              : side
+                ? ''
+                : `<div class="fill"><div class="paper">${esc(a.paper)}</div></div>`;
 // ── 화면 ──
 const attrs = (g, at = '') => `style="--h:${g.h}${at && ';' + at}" data-k="${esc(g.id)}"`;
-const cover = (g, path) =>
-  `<a class="open" href="${url(path, { o: g.id })}" data-open="${esc(g.id)}" aria-label="${esc(g.name)} 자세히"></a>`;
+const door = (g, path) => (lobby(g) ? '/chat' : url(path, { o: g.id })),
+  cover = (g, path) => `<a class="open" href="${door(g, path)}" data-open="${esc(g.id)}" aria-label="${esc(g.name)} 자세히"></a>`;
 const can = (j, v) => j.can.split(',').includes(v);
 const hidden = o =>
   Object.entries(o)
@@ -643,15 +707,15 @@ function today(db, list, now) {
   } // 네 줄을 넘으면 extra 칸, 좁은 칸, 맨 뒤 칸 차례로 조용한 쪽에 보낸다
   const q = quiet(),
     dots = l =>
-      `<div class="dots">${l.map(g => `<a class="b" ${attrs(g)} href="${url('/', { o: g.id })}" data-open="${esc(g.id)}">${app(g)}<span>${esc(g.name)}</span></a>`).join('')}</div></article>`,
-    narrow = shown.filter(x => x.a.w === 1 && !x.a.al && !x.a.words),
+      `<div class="dots">${l.map(g => `<a class="b" ${attrs(g)} href="${door(g, '/')}" data-open="${esc(g.id)}">${app(g)}<span>${esc(g.name)}</span></a>`).join('')}</div></article>`,
+    narrow = shown.filter(x => x.a.w === 1 && !x.a.al && !x.a.words && !x.a.rooms),
     odd = narrow.length % 2 ? narrow.at(-1) : null;
   return {
     rows: p.rows,
     html: [
       ...looks.map(
         (g, i) =>
-          `<article class="w wide look" ${attrs(g, p.at[i])}>${cover(g, '/')}${app(g)}<p>${esc(g.look.title)}<span>${esc(g.look.sub)}</span></p><a class="go" href="${url('/', { o: g.id })}" data-open="${esc(g.id)}">${g.look.act ? '제출' : '보기'}</a></article>`,
+          `<article class="w wide look" ${attrs(g, p.at[i])}>${cover(g, '/')}${app(g)}<p>${esc(g.look.title)}<span>${esc(g.look.sub)}</span></p><a class="go" href="${door(g, '/')}" data-open="${esc(g.id)}">${g.look.act ? '제출' : '보기'}</a></article>`,
       ),
       rest
         ? `<article class="w wide look" style="${p.at[n - 1]}" data-k="-rest"><a class="open" href="/jobs" aria-label="작업 보기"></a><p>확인할 것 ${rest}개 더<span>작업에서 노란 점이 붙은 것</span></p><a class="go" href="/jobs">보기</a></article>`
@@ -664,7 +728,7 @@ function today(db, list, now) {
               ? ' wide bubw'
               : a.pics
                 ? ' wide clips'
-                : a.heads
+                : a.heads || a.rooms
                   ? ' wide news'
                   : x === odd
                     ? ' mw'
@@ -762,7 +826,7 @@ function board(db, list, now, [c, r, shape, tight], folder) {
     }`;
   const card = ({ g, at, c }) => {
     const to = helper(db, g.jobs);
-    return `<article class="cell" data-k="${esc(g.id)}" data-at="${at}" data-c="${c}"${gone(at >= cap)}${at < cap ? area(seen.findIndex(x => x.g === g)) : ''}><div class="w${g.off ? ' off' : ''}" style="--h:${g.h};--k:${BACK[CATS.indexOf(g.cat)]}"><a class="open" href="${url('/jobs', { o: g.id })}" data-open="${esc(g.id)}" aria-label="${esc(g.name)} 제어판${hot(g) ? ', 확인할 것 있음' : ''}"></a><div class="c"><div class="top">${app(g, hot(g) ? ' data-hot' : '')}${to ? say(g, to, ' class="say"') : ''}${sw(g, '/jobs')}</div><div class="x"><div>${inner(g, to)}</div></div><div class="t"><strong>${esc(g.name)}</strong><p>${esc(g.what ?? g.jobs.find(j => j.does)?.does)}</p></div></div></div></article>`;
+    return `<article class="cell" data-k="${esc(g.id)}" data-at="${at}" data-c="${c}"${gone(at >= cap)}${at < cap ? area(seen.findIndex(x => x.g === g)) : ''}><div class="w${g.off ? ' off' : ''}" style="--h:${g.h};--k:${BACK[CATS.indexOf(g.cat)]}"><a class="open" href="${door(g, '/jobs')}" data-open="${esc(g.id)}" aria-label="${esc(g.name)} 제어판${hot(g) ? ', 확인할 것 있음' : ''}"></a><div class="c"><div class="top">${app(g, hot(g) ? ' data-hot' : '')}${to && !lobby(g) ? say(g, to, ' class="say"') : ''}${sw(g, '/jobs')}</div><div class="x"><div>${inner(g, to)}</div></div><div class="t"><strong>${esc(g.name)}</strong><p>${esc(g.what ?? g.jobs.find(j => j.does)?.does)}</p></div></div></div></article>`;
   };
   const hid = by.slice(cap).filter(hot).length,
     fold = `<article class="cell fold" data-k="-folder"${gone(cap === n)}${cap < n ? area(cap) : ''}><div class="w"><a class="open" href="/jobs?f=1" aria-label="${esc(folder)} 열기"></a><div class="c"><div class="minis">${by.map((g, i) => app(g, ` data-at="${i}" style="--h:${g.off ? '#5b5e68' : g.h}"${gone(i < cap)}`)).join('')}</div><strong><span>${esc(folder)}</span> <b>${n - cap}개</b></strong>${hid ? `<em>${hid}</em>` : ''}</div></div></article>`;
@@ -773,7 +837,7 @@ function board(db, list, now, [c, r, shape, tight], folder) {
     inside: all
       .map(
         ({ g, at }) =>
-          `<a class="b${g.off ? ' off' : ''}" ${attrs(g)} data-at="${at}"${gone(at < cap)} href="${url('/jobs', { o: g.id })}" data-open="${esc(g.id)}">${app(g)}<span>${esc(g.name).replace(/([a-z])(?=[A-Z])/g, '$1<wbr>')}</span></a>`,
+          `<a class="b${g.off ? ' off' : ''}" ${attrs(g)} data-at="${at}"${gone(at < cap)} href="${door(g, '/jobs')}" data-open="${esc(g.id)}">${app(g)}<span>${esc(g.name).replace(/([a-z])(?=[A-Z])/g, '$1<wbr>')}</span></a>`,
       )
       .join(''),
   };
@@ -859,7 +923,11 @@ function form(db, j, a, q, now, to) {
             : '확인하는 중'
         : `밀어서 ${a.label.split(' ').at(-1)}`,
     value = f => q.get(f.name) ?? v[f.name] ?? f.value;
-  const msg = bad ? `못 냈어요. ${c.result}` : lost ? '결과를 받지 못했어요. 제출됐는지 확인한 뒤 다시 내 주세요' : '';
+  const msg = bad
+    ? ['못 냈어요.', c.result, (c.out ?? '').split('\n').find(l => l.startsWith('※'))].filter(Boolean).join(' ')
+    : lost
+      ? '결과를 받지 못했어요. 제출됐는지 확인한 뒤 다시 내 주세요'
+      : '';
   if (q.get('ask') === a.id)
     return `<form method="post" action="/act"><section class="day note"><p>${a.fields.map(f => `${esc(f.label)} ${esc(whenText(value(f)))}`).join('<br>')}</p>${a.note ? `<p class="q">${esc(a.note)}</p>` : ''}${hidden({ job: j.id, a: a.id, mode: 'go', ...Object.fromEntries(a.fields.map(f => [f.name, value(f)])) })}<div class="two"><a href="${to({})}">고치기</a><button class="main">${esc(a.label.split(' ').at(-1))}</button></div></section></form>`;
   return `<form class="act" method="post" action="/act">${hidden({ job: j.id, a: a.id })}${a.fields.map(f => field(f, value(f), now)).join('')}${msg ? `<p class="sub y">${esc(msg)}</p>` : ''}<div class="slide${busy || sent ? ' ok' : ''}" data-send${busy ? ' data-busy' : ''}${sent ? ' data-done' : ''}><span>${esc(label)}</span><button name="mode" value="ask" aria-label="${esc(a.label)}"${busy || sent ? ' disabled' : ''}>${busy ? ic('circle-notch', ' spin') : ic(sent ? 'check-circle' : 'caret-double-right')}</button></div></form>`;
@@ -926,7 +994,320 @@ function chat(db, g, now, all) {
 }
 const say = (g, to, cls = '') =>
   `<form${cls} method="post" action="/ask">${hidden({ tile: g.id })}<input name="text" maxlength="4000" required aria-label="${esc(g.name)}: ${esc(to.by)}에게 시킬 일" placeholder="${esc(to.by)}에게 시킬 일" autocomplete="off"><button aria-label="보내기">${ic('paper-plane-right')}</button></form>`;
+// ── AI 대화의 결과물: 그림(/pic), 영상(/clip), 페이지(/page). 어느 파일인지는 chats/media.mjs가 안다 ──
+const still = p => `<img src="/pic/${p.id}" alt="" loading="lazy">`;
+// to: 결과물 하나를 크게 보며 표시하는 화면의 주소(답의 결과물에만). ro: 말할 수 없는 대화라 "코멘트"를 달지 않는다
+const shots = (m, tag = 'div', to, ro) =>
+  m?.length
+    ? `<${tag} class="shots${m.length === 1 ? ' one' : ''}">${m
+        .map(p => {
+          const x = p.w
+            ? to
+              ? `<a class="pg" href="${to(p.id)}">${ic('newspaper')}<b>${esc(p.name)}</b></a>`
+              : ''
+            : p.v
+              ? `<video controls playsinline preload="metadata" src="/clip/${p.id}" aria-label="${esc(p.name)}"></video>`
+              : `<a href="/pic/${p.id}" target="_blank" aria-label="${esc(p.name)} 크게 보기">${still(p)}</a>`;
+          return to && !ro && !p.w ? `<span class="it">${x}<a class="cm" href="${to(p.id)}">코멘트</a></span>` : x;
+        })
+        .join('')}</${tag}>`
+    : '';
+const newest = (c, n = 1) =>
+  c.turns
+    .toReversed()
+    .flatMap(t => (t.pics ?? []).toReversed())
+    .filter(p => !p.v && !p.w)
+    .slice(0, n); // 그 대화에서 가장 나중에 나온 그림
+const up = (c, now) => +(['want', 'quiz', 'ask'].includes(c.state) && now - c.at < DAY),
+  order2 = (l, now) => l.sort((a, b) => up(b, now) - up(a, now) || b.at - a.at); // 나를 기다리는 대화가 위, 그다음은 최근 것부터
+// ── 채팅: 묶은 목록 → 대화 하나 → 새 대화. 대화 하나에 AI 하나다. 다른 AI로 넘기기는 머리줄에만 둔다 ──
+export const AIS = { 'claude-code': 'Claude', codex: 'Codex', antigravity: 'Gemini' };
+const MOOD = { run: '하는 중', want: '허락을 기다림', quiz: '고르기를 기다림', ask: '답을 기다림', cut: '끊김' },
+  WHO = AIS,
+  named = (who, title) => `${WHO[who] ?? 'AI'}<i> · ${esc(title)}</i>`;
+export const lobby = g => g.jobs.find(j => j.rooms);
+// 남은 한도(chats/quota.mjs): 가장 적게 남은 것이 먼저 막힌다. LOW: 이만큼 남으면 그 AI와 이야기할 때 알린다
+const LOW = 20,
+  lefts = (g, who) => lobby(g)?.quota?.[who] ?? [],
+  tight = l => l.toSorted((a, b) => a[1] - b[1])[0],
+  refill = (at, now) => (!at ? '' : `${at - now < DAY ? time(at) : `${D(at).getUTCMonth() + 1}월 ${D(at).getUTCDate()}일`}에 다시 차요`);
+// 끊긴 답을 잇는 말. 이미 된 일을 되풀이하지 않게 한다(글은 t3code의 RestartContinuation.ts를 우리말로, MIT)
+export const RESUME =
+  '하던 데서 이어서 해 주세요. 앞의 답이 도중에 끊겨서, 시작한 명령이 이미 끝났거나 아직 돌고 있을 수 있어요. 무언가를 바꾸는 일은 다시 하기 전에 이미 됐는지 먼저 확인하고, 알 수 없으면 되풀이하지 말고 알려 주세요.';
+const tells = x => x.press !== 'stop' && x.result !== '취소';
+const mine = (db, g, c, now) => {
+  const l = c.turns.at(-1);
+  return talk(db, g.id, 60).filter(
+    x =>
+      (x.chat === c.id || x.chat === c.key) &&
+      tells(x) &&
+      (waits(x, now) || (x.result !== 'ok' && now - x.at < DAY && !(l?.at >= (x.began ?? x.at)))),
+  );
+}; // 아직 답이 없거나, 대화에 닿지도 못한 말
+const live = (from, doing, now, halt) => {
+  const [what, last] = String(doing ?? '').split('\n');
+  return `${last ? markdown(last) : ''}<span class="sub beat"><time data-from="${from}">${lap(now - from)}</time>째${halt ? ' · 멈추는 중' : what ? ` · ${esc(what)}` : ''}<i></i><i></i><i></i></span>`;
+}; // 하는 일 한 줄. 시간은 app.js가 매초 다시 적는다
+const unread = (db, c) =>
+  (!c.app || c.mine) &&
+  !c.state &&
+  c.at > (db.prepare("SELECT at FROM seen WHERE chat=? UNION ALL SELECT at FROM seen WHERE chat='*' LIMIT 1").get(c.id)?.at ?? Infinity); // 답이 왔는데 아직 열어 보지 않은 대화. 다른 창에서 읽은 것은 알 수 없어 그 대화에는 적지 않는다
+function lounge(db, g, now) {
+  // 채팅 화면: 그간 연 대화를 프로젝트 폴더끼리 묶는다(chats/kinds.mjs). 묶음 안에서는 나를 기다리는 대화가 위, 그다음은 최근 것부터. 이레 넘게 멈춘 것은 접고 상태는 시간 자리에 적는다(생각은 t3code에서, github.com/pingdotgg/t3code MIT)
+  const inn = g && lobby(g),
+    link = c => url('/chat', { o: g.id, c }),
+    sent = inn ? talk(db, g.id, 60) : [],
+    l = (inn?.rooms ?? [])
+      .filter(c => !c.under || ['want', 'quiz', 'cut'].includes(c.state))
+      .map(c => ({
+        ...c,
+        kind: c.kind || '대화',
+        hot: sent.some(x => (x.chat === c.id || x.chat === c.key) && going(x, now)),
+        news: unread(db, c),
+      })),
+    known = (inn?.rooms ?? []).flatMap(c => [c.id, c.key]); // 다른 대화가 맡긴 대화(under)는 맡긴 쪽 하나로 보인다
+  const born = new Map(
+    sent
+      .filter(x => x.chat && !known.includes(x.chat) && tells(x) && now - x.at < DAY && (waits(x, now) || x.result !== 'ok'))
+      .map(x => [
+        x.chat,
+        { id: x.chat, title: x.text, who: x.who, dir: x.dir, kind: '방금 연 대화', at: x.at, turns: [], hot: going(x, now), state: 'cut' },
+      ]),
+  );
+  const all = order2(
+      [...born.values(), ...l].map(c => ({ ...c, state: c.hot ? 'run' : c.state })),
+      now,
+    ),
+    order = new Map([['방금 연 대화', []], ...(inn?.kinds ?? [])]),
+    split = (l, by, first) =>
+      [...new Set([...first, ...l.map(c => c[by])])].map(k => [k, l.filter(c => c[by] === k)]).filter(x => x[1].length);
+  const able = (inn && inn.dirs) || [],
+    plus = n =>
+      able.includes(n)
+        ? `<a class="add" href="${url('/chat', { o: g.id, c: `n${now}${String(able.indexOf(n) + 10).slice(-2)}`, g: n })}" aria-label="${esc(n)}에서 새 대화">${ic('plus')}</a>`
+        : ''; // 프로젝트에서 열면 그 폴더에서 일하는 새 대화다
+  const line = c =>
+      `<a href="${link(c.id)}" data-k="${esc(c.id)}"><b>${named(c.who, c.title)}</b>${MOOD[c.state] ? `<em${c.state === 'run' ? '' : ' class="y"'}>${MOOD[c.state]}</em>` : c.news ? '<em class="n">새 답</em>' : `<time>${since(c.at, now, time(c.at))}</time>`}${c.state === 'ask' && c.ask ? `<small>${esc(c.ask)}</small>` : ''}${newest(c).map(still).join('')}</a>`,
+    count = l => `<span>${l.length}</span>`;
+  const mark = n =>
+      `<i aria-hidden="true">${esc(/^[A-Za-z]\S* [A-Za-z]/.test(n) ? n.replace(/^(.)\S* (.).*$/, '$1$2') : n.replace(/\s/g, '').slice(0, 2))}</i>`, // 프로젝트마다 늘 같은 자리의 같은 두 글자(t3code의 ProjectMonogram처럼)
+    head = (n, l) => `<h3>${mark(n)}<b>${esc(n)}</b>${count(l)}${plus(n)}</h3>`;
+  const kinds = split(all, 'kind', order.keys()).map(([k, l], i) => {
+    const subs = split(l, 'sub', order.get(k) ?? []).map(([n, l]) => {
+        const top = l.filter(c => now - c.at < 7 * DAY).slice(0, 5);
+        return [n, l, top, l.filter(c => !top.includes(c))];
+      }),
+      now7 = subs.filter(x => x[2].length || !x[0]),
+      rest = subs.filter(x => !now7.includes(x)); // 이레 넘게 쉰 작업은 한 칸에 모아 접는다
+    return {
+      k,
+      l,
+      i,
+      wide: subs.length > 2,
+      size: now7.reduce((n, x) => n + 2 + x[2].length + !!x[3].length, 1) + !!rest.length,
+      html: `<section class="kind" style="--i:${i}" data-i="${i}" data-k="k:${esc(k)}"><h2>${esc(k)}${count(l)}</h2><div>${now7.map(([n, l, top, old]) => `<section class="day rooms" data-k="s:${esc(n)}">${n ? head(n, l) : ''}${top.map(line).join('')}${old.length ? `<details data-k="more"><summary>${top.length ? '지난 대화' : '이레 넘게 쉰 대화'} ${old.length}개</summary>${old.map(line).join('')}</details>` : ''}</section>`).join('')}${rest.length ? `<section class="day rooms idle" data-k="s:idle"><details data-k="more"><summary>이레 넘게 쉰 작업 ${rest.length}개<small>${rest.map(x => esc(x[0])).join(', ')}</small></summary>${rest.map(([n, l]) => head(n, l) + l.map(line).join('')).join('')}</details></section>` : ''}</div></section>`,
+    };
+  });
+  const big = kinds.find(x => x.wide),
+    rest = kinds.filter(x => x !== big),
+    cols = Array.from({ length: Math.max(1, Math.min(rest.length, big ? 2 : 4)) }, () => []),
+    low = c => c.reduce((n, x) => n + x.size, 0);
+  for (const x of rest) cols.reduce((a, b) => (low(b) < low(a) ? b : a)).push(x); // PC: 작은 묶음이 많은 것은 두 단, 나머지는 짧은 단부터 채운다
+  const quota = Object.keys(AIS).filter(k => inn?.quota?.[k]?.length);
+  if (quota.length)
+    cols.at(-1).push({
+      html: `<section class="kind left" data-k="quota" style="--i:99"><h2>남은 한도</h2><div>${quota
+        .map(k => {
+          const low = tight(inn.quota[k]);
+          return `<p><b>${AIS[k]}</b>${inn.quota[k].map(([n, v]) => `<span${v <= LOW ? ' class="low"' : ''}>${esc(n)} <var>${v}%</var><i style="--v:${v}%"></i></span>`).join('')}${low[1] <= LOW && low[2] ? `<small>${refill(low[2], now)}</small>` : ''}</p>`;
+        })
+        .join('')}</div></section>`,
+    });
+  const open = inn && helper(db, g.jobs) ? `<a class="new" href="${link('n' + now)}">${ic('plus')}새 대화</a>` : '',
+    col = (c, cls) => `<div class="col${cls}">${c.map(x => x.html).join('')}</div>`;
+  if (!all.length) return `${open}<p class="sub">아직 나눈 대화가 없어요</p>`;
+  return `${open}${kinds.length > 1 ? `<div class="pick kinds" role="radiogroup" aria-label="묶음">${[['전체', ''], ...kinds.map(x => [x.k, x.i, x.l.some(c => up(c, now)) ? 'y' : x.l.some(c => c.news) ? 'n' : ''])].map(([n, i, y]) => `<label data-k="p:${esc(n)}"><input type="radio" name="kind" value="${i}"${i === '' ? ' checked' : ''}><span${y ? ` class="${y}"` : ''}>${esc(n)}</span></label>`).join('')}</div>` : ''}<div class="cols">${big ? col([big], ' pair') : ''}${cols.map(c => col(c, '')).join('')}</div>`;
+}
+const copyable = s => markdown(s).replaceAll('</pre>', '</pre><button type="button" class="cp">복사</button>'); // 프롬프트나 붙여 넣을 글은 한 번 눌러 가져간다
+function room(db, g, c, k, now, link, to, path, pass, sub1, r) {
+  // r: 크게 보며 표시할 결과물. 오간 말 대신 그것과 입력창만 보이고, 보내면 대화로 돌아간다
+  // 대화 하나. 위에서부터 오간 말, 허락할 일, 입력창. pass: 넘겨받을 AI(pick이면 고르는 중). c.app: 다른 창에서 연 대화를 비추는 창문. 말하면 같은 세션에서 그대로 이어지고, held면 지금 그 창에 열려 있어 읽기만 한다
+  const sent = mine(db, g, c, now),
+    busy = sent.some(x => going(x, now)),
+    at = sent.find(x => x.began && waits(x, now)),
+    fresh = !c.turns.length && !sent.length,
+    cur = [sent.findLast(x => waits(x, now))?.who, c.turns.length && c.who, sent.at(-1)?.who, c.who].find(w => AIS[w]) ?? 'claude-code',
+    next = AIS[pass] && (c.app || pass !== cur) ? pass : '', // 다른 창의 대화는 같은 AI의 새 대화로도 넘긴다
+    mix = new Set(c.turns.map(t => t.who)).size > 1,
+    run = at || c.state === 'run' || (c.hear && c.turns.at(-1)?.on),
+    ours = at || c.mine, // 도는 일을 여기서 시켰다. 다른 창에서 시킨 일은 여기서 멈출 수 없다
+    box = fresh && lobby(g).dirs?.includes(sub1) ? sub1 : '', // 프로젝트에서 여는 새 대화
+    shut = c.held && !next, // 다른 창에 열려 있는 대화에 여기서 말하면 그 창이 모르는 갈래가 생긴다
+    see = id => link({ c: k, r: id }),
+    res = r && c.turns.flatMap(t => t.pics ?? []).find(p => p.id === r),
+    kind = res && (res.w ? '페이지' : res.v ? '영상' : '그림');
+  const along = shut ? [] : lobby(g).rooms.filter(x => x.id !== c.id && x.dir && x.dir === c.dir && x.state === 'run'); // 한 폴더에서 둘이 같은 파일을 고치면 서로 덮는다
+  const form = (cls, inner, more) =>
+      `<form${cls} method="post" action="/ask">${hidden({ tile: g.id, chat: c.id, ...more })}${inner}</form>`,
+    sub = (s, y) => `<span class="sub${y ? ' y' : ''}">${esc(s)}</span>`,
+    q = (text, pics) => `<p>${esc(text)}${shots(pics, 'span')}</p>`,
+    say = (press, name, more = '') => `<button name="press" value="${press}"${more}>${name}</button>`;
+  const did = t =>
+    [t.took >= 10 && `${lap(t.took)} 동안 작업`, t.cmds && `명령 ${t.cmds}번`, t.files.length && `고친 파일 ${t.files.join(', ')}`]
+      .filter(Boolean)
+      .join(' · ');
+  const fin = t => !t.err && !t.on && !(c.state && t === c.turns.at(-1)), // 답이나 허락을 기다리거나 끊긴 것은 다 된 일이 아니다
+    tick = t => (fin(t) ? ic('check-circle') : ''); // 색은 다 된 일에만 생긴다
+  const worked = t =>
+    !did(t)
+      ? ''
+      : t.steps?.length
+        ? `<details class="did${fin(t) ? ' ok' : ''}" data-k="d:${t.at}"><summary>${tick(t)}${esc(did(t))}</summary>${t.steps.map(([k, x]) => (k ? `<div><i>${k}</i><code>${esc(x)}</code></div>` : `<p>${esc(x)}</p>`)).join('')}</details>`
+        : `<span class="sub${fin(t) ? ' ok' : ''}">${tick(t)}${esc(did(t))}</span>`;
+  const turns = c.turns
+    .filter(t => !(t.on && at))
+    .map(
+      t =>
+        `${t.note || (!t.q && !t.qp?.length) ? '' : q(t.q, t.qp)}<div class="r">${t.note ? `<small>${esc(t.q) || WHO[t.who]}</small>` : mix ? `<small>${WHO[t.who] ?? ''}</small>` : ''}${copyable(t.a)}${shots(t.pics, 'div', see, shut)}${worked(t)}${t.err ? sub(t.err, true) : t.on ? live(t.at, t.doing, now) : ''}</div>`,
+    )
+    .join('');
+  const state = x => {
+    // 보낸 말이 지금 어디 있는지. 아직 넘어가지 않은 말은 고치거나 지울 수 있다
+    if (!waits(x, now)) return sub(x.done ? x.result : '답을 받지 못했어요. 다시 보내 주세요', true);
+    if (x.began) return live(x.began, x.doing, now, x.halt);
+    if (x.after > now) return `${sub(`${soon(x.after, now)}에 이어서 할게요`)}${form(' class="line"', say(`drop:${x.id}`, '취소'))}`;
+    const held = x.result === HELD,
+      back = !held && sent.some(y => y.id < x.id && going(y, now) && !(y.after > now)),
+      off = now - to.seen > 1200,
+      why = held
+        ? '앞의 일이 멈춰서 보내지 않고 두었어요'
+        : (back || run) && !(cur === 'claude-code' && !x.press && (!c.app || ours)) // Claude는 일하는 도중에 한 말도 듣는다
+          ? c.app && !ours
+            ? '다른 창에서 하는 일이 끝나면 보내요'
+            : '앞의 일이 끝나면 보내요'
+          : off
+            ? 'PC가 켜지면 시작해요'
+            : '';
+    return why
+      ? `${sub(why)}${x.press ? '' : form(' class="line"', `${held ? say(`go:${x.id}`, '보내기') : ''}${say(`drop:${x.id}`, '고치기', ` data-fix="${esc(x.text)}" data-pics="${esc((x.pics ?? []).join())}"`)}${say(`drop:${x.id}`, '지우기')}`)}`
+      : `<span class="sub beat">곧 시작해요<i></i><i></i><i></i></span>`;
+  };
+  const asks = busy
+    ? ''
+    : c.want
+        .map(
+          w =>
+            `<section class="want" data-k="${esc(w.id)}"><b>${w.ok ? '이것을 해도 될까요?' : '여기서 허락할 수 없는 일이에요'}</b><pre>${esc(w.what)}</pre>${w.ok ? sub(w.web ? '허락하면 이번 답을 쓰는 동안만 웹을 봐요' : '허락하면 이 컴퓨터에서 지금 한 번만 실행해요') : ''}${form('', `<div class="two">${say(`no:${esc(w.id)}`, '거절')}${w.ok ? say(`ok:${esc(w.id)}`, '허락', ' class="main"') : ''}</div>`)}</section>`,
+        )
+        .join('') +
+      (c.quiz
+        ? `<section class="want quiz" data-k="q:${esc(c.quiz.id)}">${form(
+            '',
+            `${c.quiz.list
+              .map(
+                (x, i) =>
+                  `<fieldset><legend>${esc(x.q)}</legend>${x.opts.map(o => `<label><input type="${x.multi ? 'checkbox' : 'radio'}" name="pick${i}" value="${esc(o.name)}"><span><b>${esc(o.name)}</b>${o.say ? `<small>${esc(o.say)}</small>` : ''}</span></label>`).join('')}<input name="own${i}" maxlength="2000" placeholder="직접 적기" aria-label="${esc(x.head || x.q)} 직접 적기"></fieldset>`,
+              )
+              .join('')}<div class="two"><div class="two">${say(`pick:${esc(c.quiz.id)}`, '이대로 답하기', ' class="main"')}</div></div>`,
+          )}</section>`
+        : '') +
+      (c.state === 'cut' && !shut && !next && !res && !sent.some(x => going(x, now))
+        ? form(
+            ' class="go2"',
+            c.reset > now
+              ? say('after', `한도가 풀리면 이어서 하기 · ${soon(c.reset, now)}`, ' class="main"')
+              : say('again', '이어서 하기', ' class="main"'),
+            { who: cur },
+          )
+        : '');
+  const pick = (label, name, l, cur) =>
+    `<div class="pick" role="radiogroup" aria-label="${label}">${l.map(([v, n]) => `<label><input type="radio" name="${name}" form="say" value="${v}"${v === cur ? ' checked' : ''}><span>${n}</span></label>`).join('')}</div>`;
+  const door =
+      c.link &&
+      `<a${c.app === 'Codex' ? ' class="pc"' : ' target="_blank" rel="noreferrer"'} href="${esc(c.link)}">${shut ? '그 창에서 이어 말하기' : '앱에서 열기'}</a>`,
+    all = lobby(g).rooms,
+    kids = all.filter(x => x.under === c.id), // 이 대화가 다른 AI에게 맡긴 일(chats/relay.mjs)
+    boss = c.under && all.find(x => x.id === c.under),
+    about = boss
+      ? `<p class="hand"><span>${WHO[boss.who]}가 맡긴 대화예요</span><a href="${link({ c: boss.id })}">맡긴 대화로</a></p>`
+      : !c.app
+        ? ''
+        : shut
+          ? `<p class="hand held"><span>지금 다른 창에 열려 있는 대화예요. 그 창에서 이어 말하거나 닫고 오세요</span>${door}</p>`
+          : `<p class="hand"><span>다른 창에서 나눈 대화예요. 여기서 말해도 같은 대화로 이어져요</span>${door}</p>`;
+  const view =
+    res &&
+    `<div class="mk" data-r="${res.id}" data-n="${esc(res.name)}">${
+      kind === '페이지'
+        ? `<iframe sandbox="allow-scripts" src="/page/${res.id}" title="${esc(res.name)}"></iframe>${shut ? '' : '<button type="button">방금 누른 곳 표시</button>'}`
+        : res.v
+          ? `<video controls playsinline preload="metadata" src="/clip/${res.id}"></video>${shut ? '' : '<button type="button">이 장면 표시</button>'}`
+          : `<img src="/pic/${res.id}" alt="${esc(res.name)}">${shut ? '' : '<small>그림을 누르면 그 자리가 표시돼요</small>'}`
+    }</div>`;
+  const few = [tight(lefts(g, next || cur))].find(x => x && x[1] <= LOW); // 막히기 전에 알린다
+  const to2 = next && c.app ? { chat: 'n' + now, from: c.id } : { from: '' }; // 다른 창의 대화를 넘기면 새 대화가 되고, 그 대화는 그대로 남는다. 칸의 수가 늘 같아야 화면이 붙인 사진을 잃지 않고 바뀐다
+  return {
+    cls: 'room',
+    h: g.h,
+    html: `<div class="in"><div class="who"><a class="back" href="${link(res ? { c: k } : {})}" aria-label="${res ? '대화로' : '대화 목록'}">${ic('caret-right')}</a><div><h2 id="sheet-name" tabindex="-1" autofocus>${fresh ? esc(box ? `${box} 새 대화` : '새 대화') : named(cur, c.turns.length ? c.title : sent[0].text)}</h2><span class="sub">${esc(res ? [res.name] : [c.dir || sent[0]?.dir || (fresh || c.app || c.from ? '' : sent[0]?.from ? '지난 대화를 알고 시작' : '빈 폴더'), c.app ? '다른 창에서 연 대화' : c.from ? `${c.from}에서 넘어온 대화` : ''].filter(Boolean).join(' · '))}</span></div>${c.turns.length && !res ? `<a class="hb" href="${link({ c: k, to: next || pass === 'pick' ? '' : 'pick' })}">넘기기</a>` : ''}<a class="shut" href="${path}" aria-label="닫기">${ic('x-circle')}</a></div>
+<div class="talk" data-k="${res ? `r:${res.id}` : `t:${esc(k)}`}">${
+      res
+        ? view
+        : `${turns}${sent
+            .map(
+              x =>
+                `${q(
+                  x.text,
+                  x.pics?.map(id => ({ id, name: '붙인 사진' })),
+                )}<div class="r">${state(x)}</div>`,
+            )
+            .join('')}${asks}${c.app && c.ask ? `<section class="want"><b>${esc(c.ask)}</b></section>` : ''}${
+            fresh
+              ? `<div class="dir"><span>대화할 AI</span>${pick(
+                  '대화할 AI',
+                  'who',
+                  Object.entries(AIS).map(([v, n]) => [
+                    v,
+                    `${n}${lefts(g, v).length ? `<small>${tight(lefts(g, v))[1]}% 남음</small>` : ''}`,
+                  ]),
+                  cur,
+                )}</div><label class="dir"><span>일할 폴더</span><select name="dir" form="say"><option value="">빈 폴더</option>${(lobby(g).dirs ?? []).map(d => `<option${d === box ? ' selected' : ''}>${esc(d)}</option>`).join('')}</select></label>`
+              : ''
+          }`
+    }</div>
+<div class="ask" data-k="s:${esc(k)}"><div class="hands">${
+      next
+        ? `<p class="hand"><span>${AIS[next]}가 이어받아요. 지금까지 나눈 이야기를 알고 있어요</span><a href="${link({ c: k })}">취소</a></p>`
+        : pass === 'pick'
+          ? `<div class="hand"><span>누가 이어받을까요?</span>${Object.keys(AIS)
+              .filter(v => c.app || v !== cur)
+              .map(v =>
+                v === cur
+                  ? form('', `<button name="text" value="하던 일을 이어서 해 줘">${AIS[v]} 새 대화</button>`, {
+                      chat: 'n' + now,
+                      from: c.id,
+                      who: v,
+                    }) // 한 번 누르면 바로 시작한다
+                  : `<a href="${link({ c: k, to: v })}">${AIS[v]}</a>`,
+              )
+              .join('')}</div>`
+          : about
+    }${kids.length && !next && pass !== 'pick' ? `<p class="hand"><span>${kids.map(x => AIS[x.who]).join(', ')}에게 맡긴 일</span>${kids.map(x => `<a href="${link({ c: x.id })}">${kids[1] ? AIS[x.who] : '한 일'} 보기</a>`).join('')}</p>` : ''}${along.length ? `<p class="hand held"><span>지금 이 폴더에서 다른 대화도 일하고 있어요. 같은 파일을 고치게 하지 마세요</span><a href="${link({ c: along[0].id })}">${AIS[along[0].who] ?? 'AI'} 보기</a></p>` : ''}${few && !shut && !fresh ? `<p class="hand held"><span>${AIS[next || cur]}의 ${esc(few[0])} 한도가 ${few[1]}% 남았어요${few[2] ? `. ${refill(few[2], now)}` : ''}</span></p>` : ''}</div>${shut ? '' : form(` id="say" data-d="${fresh ? 'new' : esc(k)}"${run && (!c.app || ours) ? ' data-on' : ''}`, `<div class="ph"></div><label class="pic"><input type="file" accept="image/*" multiple aria-label="사진 붙이기">${ic('image')}</label><textarea name="text" rows="1" maxlength="20000" aria-label="보낼 말" placeholder="${res ? `이 ${kind}에 남길 말` : fresh ? '메시지' : `${AIS[next || cur]}에게 메시지`}">${next === cur ? '하던 일을 이어서 해 줘' : ''}</textarea><button class="halt" name="press" value="stop" aria-label="멈추기">${ic('stop')}</button><button class="go" aria-label="보내기">${ic('paper-plane-right')}</button>`, fresh ? {} : { who: next || cur, ...to2, marks: res?.id || '' })}</div></div>`,
+  };
+}
 export function sheet(db, g, q, now, path) {
+  const inn = lobby(g),
+    k = q.get('c'),
+    hand = inn && helper(db, g.jobs),
+    chosen =
+      hand &&
+      k &&
+      (inn.rooms.find(c => c.id === k || c.key === k) ??
+        (/^n\d{6,12}$/.test(k) && { id: k, title: '새 대화', who: inn.rooms.find(c => !c.app && AIS[c.who])?.who, turns: [], want: [] }));
+  if (inn)
+    return chosen
+      ? room(db, g, chosen, k, now, o => url('/chat', o.c ? { o: g.id, ...o } : {}), hand, '/chat', q.get('to'), q.get('g'), q.get('r'))
+      : null; // 대화가 아니면 채팅 화면이 목록이다
   const jobs = path === '/jobs',
     to = o => url(path, { o: g.id, ...o }),
     ask = q.get('ask'),
@@ -979,21 +1360,34 @@ export function sheet(db, g, q, now, path) {
     html: `<div class="in${jobs ? ' ctrl' : ''}"><a class="grab" href="${path}" aria-label="닫기"></a><div class="who">${app(g)}<div><h2 id="sheet-name" tabindex="-1" autofocus>${jobs ? rename('tile:' + g.id, g.name, g.born) : esc(g.name)}</h2><span class="sub">${esc(g.what ?? g.jobs.find(j => j.does)?.does)}</span></div>${jobs ? '' : `<form class="f" method="post" action="/hide">${hidden({ id: g.id, on: g.hid ? '' : 1 })}<button class="hb" aria-label="${g.hid ? '피드에 다시 보이기' : '피드에서 숨기기'}">${g.hid ? '다시 보이기' : '숨기기'}</button></form>`}<a class="shut" href="${path}" aria-label="닫기">${ic('x-circle')}</a></div>${body.join('')}${chat(db, g, now, q.get('more'))}</div>`,
   };
 }
+// 대화를 누르면 받아 오기 전에 먼저 뜨는 빈 틀. 화면은 이것을 그대로 띄우고 누른 줄의 이름만 옮겨 적는다. 스스로 움직이지 않는다
+const bones = g =>
+  `<template id="sk"><dialog data-o="${esc(g.id)}" class="room sk" style="--h:${g.h}" aria-labelledby="sheet-name"><div class="in"><div class="who"><a class="back" href="/chat" aria-label="대화 목록">${ic('caret-right')}</a><div><h2 id="sheet-name" tabindex="-1" autofocus></h2><span class="sub">불러오는 중</span></div><a class="shut" href="/chat" aria-label="닫기">${ic('x-circle')}</a></div><div class="talk" data-k="sk" aria-hidden="true"><p></p><div class="r"><i></i><i></i><i></i></div><p></p><div class="r"><i></i><i></i></div></div><div class="ask" data-k="sk" aria-hidden="true"><i></i></div></div></dialog></template>`;
 const dialog = (g, s, open) =>
   `<dialog ${open ? 'id="sheet" ' : ''}data-o="${esc(g?.id)}" class="${s.cls}" style="--h:${s.h}" aria-labelledby="sheet-name"${open ? ' open' : ''}>${s.html}`;
 export const sheets = (db, list, now, path) =>
-  list.map(g => `${dialog(g, sheet(db, g, new URLSearchParams(), now, path))}</dialog>`).join(''); // 누르면 바로 열리게 미리 받아 두는 상세들
+  list
+    .filter(g => !lobby(g))
+    .map(g => `${dialog(g, sheet(db, g, new URLSearchParams(), now, path))}</dialog>`)
+    .join(''); // 누르면 바로 열리게 미리 받아 두는 상세들
 export function page(db, jobs, tiles, now, path, q, undo, grid = []) {
   // undo: 방금 누른 명령들. grid: 작업 화면의 [칸, 줄]
   const names = labels(db),
     folder = names.get('folder') ?? '폴더',
     list = groups(jobs, tiles, now, names),
-    g = list.find(x => x.id === q.get('o')),
+    at = list.find(x => x.id === q.get('o')),
+    s = at && sheet(db, at, q, now, path),
+    g = s && at,
     t = today(db, list, now),
-    k = +(path === '/jobs'),
-    b = board(db, list, now, grid, folder),
-    fit = grid[0] ? ` data-fit style="--c:${grid[0]};--n:${grid[1]}"` : '',
-    s = g && sheet(db, g, q, now, path);
+    k = ['/', '/jobs', '/chat'].indexOf(path),
+    b = board(
+      db,
+      list.filter(g => !lobby(g)),
+      now,
+      grid,
+      folder,
+    ), // 대화는 채팅 칸에 있다
+    fit = grid[0] ? ` data-fit style="--c:${grid[0]};--n:${grid[1]}"` : '';
   const cmds = undo.map(c => ({ ...c, j: jobs.find(j => j.id === c.job) })),
     left = cmds.filter(c => !c.done || c.j?.wait),
     no = cmds.find(c => c.done && c.result !== 'ok'),
@@ -1003,13 +1397,19 @@ export function page(db, jobs, tiles, now, path, q, undo, grid = []) {
   const toast = !c0
     ? ''
     : `<div class="toast" role="status" data-k="${cmds.map(c => c.id).join()}${left.length ? '' : '!'}"${left.length ? ' data-wait' : ''}>${esc(no ? `${what} 바꾸지 못했어요. ${no.result}` : `${what} ${left.length ? { start: '켜는 중', stop: '끄는 중', delete: '지우는 중' }[c0.verb] : { start: '켰어요', stop: '껐어요', delete: '지웠어요' }[c0.verb]}`)}${c0.verb !== 'delete' && !no ? `<form method="post" action="/do">${cmds.map(c => hidden({ job: c.job })).join('')}${hidden({ verb: c0.verb === 'stop' ? 'start' : 'stop', undo: 1 })}<button>되돌리기</button></form>` : ''}</div>`;
-  const asked = g && helper(db, g.jobs) && talk(db, g.id, 5).some(c => waits(c, now)),
+  const den = list.find(lobby),
+    seen = g || (k === 2 && den),
+    asked = seen && helper(db, seen.jobs) && talk(db, seen.id, 5).some(c => going(c, now)),
     busy = s?.html.includes('data-busy');
   const poll = left.length ? 2 : busy || asked ? 3 : 0;
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0a0a0b">${poll ? `<noscript><meta http-equiv="refresh" content="${poll}"></noscript>` : ''}<title>${esc(g ? g.name : k ? '작업' : '피드')} · Agent Office</title><link rel="preload" href="/pretendard.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/app.css?v=${V}"><script type="module" src="/app.js?v=${V}"></script></head><body data-v="${V}" data-now="${now}" data-poll="${poll}" data-path="${path}">
-<main><header><h1>Agent Office</h1>${pill(db, list, now)}<div id="zoom" role="group" aria-label="한 화면에 보이는 작업 수" hidden><button data-z="1" aria-label="작게, 더 많이 보기">${ic('minus')}</button><input type="range" min="0" step="1" aria-label="카드 크기"><button data-z="-1" aria-label="크게, 적게 보기">${ic('plus')}</button><output></output></div><div class="seg" role="tablist" aria-label="화면" data-at="${k}"><a href="/" id="t0" aria-selected="${!k}" role="tab">피드</a><a href="/jobs" id="t1" aria-selected="${!!k}" role="tab">작업</a></div></header>
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content"><meta name="theme-color" content="${k === 2 ? '#1e1e21' : '#0a0a0b'}">${poll ? `<noscript><meta http-equiv="refresh" content="${poll}"></noscript>` : ''}<title>${esc(k === 2 ? '채팅' : g ? g.name : k ? '작업' : '피드')} · Agent Office</title><meta name="apple-mobile-web-app-title" content="Agent Office"><link rel="preload" href="/pretendard.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/app.css?v=${V}"><script type="module" src="/app.js?v=${V}"></script></head><body data-v="${V}" data-now="${now}" data-poll="${poll}" data-path="${path}">
+<main><header><h1>Agent Office</h1>${pill(db, list, now)}<div id="zoom" role="group" aria-label="한 화면에 보이는 작업 수" hidden><button data-z="1" aria-label="작게, 더 많이 보기">${ic('minus')}</button><input type="range" min="0" step="1" aria-label="카드 크기"><button data-z="-1" aria-label="크게, 적게 보기">${ic('plus')}</button><output></output></div><div class="seg" role="tablist" aria-label="화면" data-at="${k}"><a href="/" id="t0" aria-selected="${!k}" role="tab">피드</a><a href="/jobs" id="t1" aria-selected="${k === 1}" role="tab">작업</a>${den ? `<a href="/chat" id="t2" aria-selected="${k === 2}" role="tab">채팅${lobby(den).rooms.some(c => up(c, now) || unread(db, c)) ? '<i class="dot"></i>' : ''}</a>` : ''}</div></header>
 <section id="today" class="board" style="--rows:${t.rows}" aria-label="피드"${k ? ' hidden' : ''}>${t.html}</section>
-<section id="jobs" class="ctl" aria-label="작업" data-kinds="${b.kinds}" data-on="${b.on}"${fit}${k ? '' : ' hidden'}>${b.html}</section></main>
-<dialog id="folder" aria-labelledby="folder-name"${k && !g && q.get('f') ? ' open' : ''}><div class="apps"><h2 id="folder-name" tabindex="-1" autofocus>${rename('folder', folder, '폴더')}</h2><a class="shut" href="/jobs" aria-label="닫기">${ic('x-circle')}</a>${b.inside}</div></dialog>
-${g ? `${dialog(g, s, true)}${toast}</dialog>` : `<dialog id="sheet" aria-labelledby="sheet-name"></dialog>${toast}`}</body></html>`;
+<section id="jobs" class="ctl" aria-label="작업" data-kinds="${b.kinds}" data-on="${b.on}"${fit}${k === 1 ? '' : ' hidden'}>${b.html}</section>
+<section id="chats" aria-label="채팅" style="--h:${den?.h ?? '#889'}"${k === 2 ? '' : ' hidden'}>${lounge(db, den, now)}</section></main>
+<dialog id="folder" aria-labelledby="folder-name"${k === 1 && !g && q.get('f') ? ' open' : ''}><div class="apps"><h2 id="folder-name" tabindex="-1" autofocus>${rename('folder', folder, '폴더')}</h2><a class="shut" href="/jobs" aria-label="닫기">${ic('x-circle')}</a>${b.inside}</div></dialog>
+${g ? `${dialog(g, s, true)}${toast}</dialog>` : `<dialog id="sheet" aria-labelledby="sheet-name"></dialog>${toast}`}${den ? bones(den) : ''}</body></html>`;
 }
+// 채팅을 켠 뒤 열쇠 없이 들어온 브라우저에 보이는 한 장
+export const knock = () =>
+  `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Office</title><link rel="stylesheet" href="/app.css?v=${V}"></head><body><main class="knock"><h1>Agent Office</h1><p>채팅이 켜져 있어서, AI가 준 주소로 한 번 들어와야 열려요.</p><p>쓰던 AI에게 "Agent Office 화면 열어 줘"라고 말하고, 받은 주소를 이 브라우저에서 여세요. 다음부터는 바로 열려요.</p></main></body></html>`;
